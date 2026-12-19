@@ -69,6 +69,7 @@ from .const import (
     DEFAULT_MAX_CURTAILMENT_MINUTES,
 )
 from .curtailment import CurtailmentBudget
+from . import peak_archive
 from .prices import parse_prices
 
 # Bias-store version tag. Defined here — stock PJM const.py does NOT export
@@ -250,7 +251,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             experimental = bool(entry.data.get(CONF_EXPERIMENTAL_COINCIDENT, False))
             dev.append(CoincidentPeakPredictionSensor(
                 pjm_data, zone if sensor_type == CONF_COINCIDENT_PEAK_PREDICTION_ZONE else PJM_RTO_ZONE,
-                peak_threshold, accuracy_threshold, sensor_type, hass,
+                peak_threshold, accuracy_threshold, sensor_type, hass, entry_id=entry.entry_id,
                 cover_mode=cover_mode, experimental_coincident=experimental,
                 max_daily_curtailment_minutes=entry.data.get(
                     CONF_MAX_CURTAILMENT_MINUTES, DEFAULT_MAX_CURTAILMENT_MINUTES)))
@@ -597,7 +598,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
     MARKOV_ESCAPE_SCALE = 0.9648829822298736
     POST_COMMIT_REQUIRE_SHORT = True
 
-    def __init__(self, pjm_data, zone, peak_threshold, accuracy_threshold, sensor_type, hass, cover_mode=None, experimental_coincident=False, max_daily_curtailment_minutes=DEFAULT_MAX_CURTAILMENT_MINUTES):
+    def __init__(self, pjm_data, zone, peak_threshold, accuracy_threshold, sensor_type, hass, cover_mode=None, experimental_coincident=False, max_daily_curtailment_minutes=DEFAULT_MAX_CURTAILMENT_MINUTES, *, entry_id='legacy'):
         super().__init__()
         self.hass = hass
         self._pjm_data = pjm_data
@@ -677,7 +678,13 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         self._magnitude_error_history = deque(maxlen=30)  # errors in predicted load (MW)
 
         # Initialize persistent storage for peaks
-        self._store = Store(hass, 1, f"coincident_peaks_{zone}.json")
+        self._store = Store(hass, 1, f"coincident_peaks_{zone}.json", atomic_writes=True)
+        key = f"pjm_annual_{entry_id}_{sensor_type}_{zone}_tracked"
+        self._archive_store = Store(hass, 1, key, atomic_writes=True)
+        self._pending_store = Store(hass, 1, key + "_pending", atomic_writes=True)
+        self._pending_peaks = []
+        self._archive_dirty = False
+        self._peaks_closed = False
         self._top_five_peaks = []
         self._peaks_loaded = False
         self._peaks_lock = asyncio.Lock()
@@ -860,6 +867,10 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         self._budget.advance(dt_util.as_local(dt_util.now()), False, self._daily_limit_seconds)
         self._peak_hour_active = False
         await self._async_save_budget()
+        async with self._peaks_lock:
+            self._peaks_closed = True
+            if self._pending_peaks or self._archive_dirty:
+                await self._try_commit_peaks(dt_util.as_local(dt_util.now()))
         await super().async_will_remove_from_hass()
 
     def _cancel_dispatch_timers(self):
@@ -887,7 +898,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         """Evaluate on the hour using the latest available inputs, without HTTP."""
         self._boundary_cancel = None
         now = dt_util.now()  # Actual callback time: never backdate a late callback.
-        await self._async_reset_peaks_for_year(now)
+        await self._maintain_peaks(now)
         self._refresh_decision_hour(now)
         self._evaluate_5cp_risk()
         self._check_peak_hour_active(now)
@@ -916,7 +927,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         try:
             formatted_top_five_peaks = [
                 _format_peak_history_entry(timestamp, load)
-                for timestamp, load in (self._top_five_peaks or [])
+                for timestamp, load in self._active_peaks()
                 if load is not None
             ]
         except Exception as err:
@@ -1139,7 +1150,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
                 current_date,
             )
 
-        await self._async_reset_peaks_for_year(now)
+        await self._maintain_peaks(now)
 
         # 1. Update instantaneous load and record history.
         # NOTE: _last_load_update is initialized to None in __init__. Do NOT use
@@ -1266,7 +1277,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
             not getattr(self, "_error_recorded", False)):
             self._daily_peak_occurred = True
             self._record_error_and_update_bias()
-            self._record_daily_peak()
+            await self._record_daily_peak()
             self._error_recorded = True
             _LOGGER.info("Peak detected: Actual peak %.1f MW at %s. Freezing further forecasts.",
                         self._max_daily_load, self._max_daily_load_time)
@@ -4159,50 +4170,26 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         # Update rolling zone clocks / high-load stats from today's actual peak
         self._update_zone_stats_from_actual(actual_peak_time, actual_peak)
 
+    def _active_peaks(self):
+        """Never expose last year's peaks during recovery, even if storage is offline."""
+        year = dt_util.as_local(dt_util.now()).year
+        return peak_archive.rank(self._top_five_peaks + self._pending_peaks,
+                                 dt_util.as_local).get(str(year), [])
+
     def _get_fifth_highest_peak(self):
-        """
-        Determine the effective threshold for high-risk day evaluation based on historical peaks.
-        """
-        if len(self._top_five_peaks) < 5:
+        active = self._active_peaks()
+        if len(active) < 5:
             return self._peak_threshold
-        return max(self._peak_threshold, sorted(self._top_five_peaks, key=lambda x: x[1], reverse=True)[4][1])
+        return max(self._peak_threshold, active[4][1])
 
-        _LOGGER.debug(
-            "_get_fifth_highest_peak: 5 peaks stored. Configured threshold=%.1f, 5th peak load=%.1f. Returning effective threshold: %.1f",
-            self._peak_threshold, fifth_peak_load, effective_threshold
-        )
-        return effective_threshold
+    async def _record_daily_peak(self):
+        row = (self._max_daily_load_time, self._max_daily_load)
+        async with self._peaks_lock:
+            if self._peaks_closed:
+                return
+            self._pending_peaks.append(row)
+            await self._try_commit_peaks(dt_util.as_local(dt_util.now()))
 
-
-    def _record_daily_peak(self):
-        """Record the day's peak load and maintain the top five unique daily peaks."""
-        peak_date = self._max_daily_load_time.date()
-        updated = False
-
-        # Check if today's date is already recorded
-        for i, (ts, val) in enumerate(self._top_five_peaks):
-            if ts.date() == peak_date:
-                if self._max_daily_load > val:
-                    _LOGGER.debug("Updating today's peak from %.1f MW to %.1f MW", val, self._max_daily_load)
-                    self._top_five_peaks[i] = (self._max_daily_load_time, self._max_daily_load)
-                    updated = True
-                else:
-                    _LOGGER.debug("Today's peak (%s) already recorded and current peak %.1f MW is not higher than %.1f MW", peak_date, self._max_daily_load, val)
-                break
-
-        # If not already recorded, add the new peak
-        if not updated and all(ts.date() != peak_date for ts, _ in self._top_five_peaks):
-            _LOGGER.debug("Adding new daily peak for %s: %.1f MW", peak_date, self._max_daily_load)
-            self._top_five_peaks.append((self._max_daily_load_time, self._max_daily_load))
-
-        # Sort and trim the list to the top 5 peaks
-        self._top_five_peaks.sort(key=lambda x: x[1], reverse=True)
-        if len(self._top_five_peaks) > 5:
-            removed_peak = self._top_five_peaks.pop()
-            _LOGGER.debug("Removing lowest peak %s", removed_peak)
-
-        # Save updated peaks
-        self.hass.async_create_task(self._async_save_peaks())
         # Shadow belief: learn hour prior + signal weights from observed peak
         if getattr(self, "_experimental_coincident", False) and getattr(
             self, "_shadow_enabled", False
@@ -4244,78 +4231,83 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         if self._peaks_loaded:
             return
         async with self._peaks_lock:
-            if not self._peaks_loaded:
-                await self._async_load_peaks()
-                self._peaks_loaded = True
+            if self._peaks_loaded:
+                return
+            data = await self._store.async_load() or {}
+            rows = peak_archive.unpack(data.get("top_five_peaks", []))
+            pending = peak_archive.unpack(await self._pending_store.async_load() or [])
+            now = dt_util.as_local(dt_util.now())
+            try:
+                marker = date.fromisoformat(data.get("last_reset_date"))
+            except (TypeError, ValueError):
+                marker = min((dt_util.as_local(ts).date() for ts, _ in rows),
+                             default=now.date())
+            self._top_five_peaks = rows
+            self._pending_peaks = pending
+            self._last_reset_date = marker
+            self._peaks_loaded = True
+            self._archive_dirty = True
+            try:
+                await peak_archive.snapshot(self._archive_store, rows + pending, now, dt_util.as_local)
+            except Exception:
+                _LOGGER.exception("Peak archive unavailable for %s. Will retry.", self._zone)
+            else:
+                self._archive_dirty = False
 
     async def _async_reset_peaks_for_year(self, now):
-        """Retain the annual board through December; roll over on local Jan 1.
+        await self._async_ensure_peaks_loaded()
+        async with self._peaks_lock:
+            if self._peaks_closed:
+                return False
+            local = dt_util.as_local(now)
+            rollover = self._last_reset_date.year < local.year or any(
+                dt_util.as_local(ts).year < local.year for ts, _ in self._top_five_peaks
+            )
+            if rollover or self._pending_peaks or self._archive_dirty:
+                await self._commit_peaks(local)
+            return rollover
 
-        Catch up after downtime and preserve any current-year entries when a
-        legacy/missing marker predates them. Persist the marker to reset once.
-        """
-        local_date = dt_util.as_local(now).date()
-        year_start = date(local_date.year, 1, 1)
-        if self._last_reset_date >= year_start:
-            return False
-        previous_peaks = self._top_five_peaks
-        previous_reset = self._last_reset_date
-        self._top_five_peaks = [
-            (stamp, load) for stamp, load in previous_peaks
-            if dt_util.as_local(stamp).year == local_date.year
-        ]
-        self._last_reset_date = year_start
+    async def _try_commit_peaks(self, now):
         try:
-            await self._async_save_peaks()
+            await self._commit_peaks(now)
         except Exception:
-            # Retry the rollover if storage fails rather than marking it done.
-            self._top_five_peaks = previous_peaks
-            self._last_reset_date = previous_reset
-            raise
-        _LOGGER.info("Reset peak history for calendar year %s (local January 1)", local_date.year)
-        return True
+            _LOGGER.exception("Peak save failed for %s. Will retry.", self._zone)
 
-    async def _async_load_peaks(self):
-        data = await self._store.async_load()
-        if data:
-            raw_peaks = data.get('top_five_peaks', [])
-            parsed = []
-            for item in raw_peaks:
-                try:
-                    timestamp, load = item
-                    ts = (
-                        timestamp
-                        if isinstance(timestamp, datetime)
-                        else dt_util.parse_datetime(str(timestamp))
-                    )
-                    if ts is not None and load is not None:
-                        parsed.append((ts, load))
-                except Exception:
-                    continue
-            self._top_five_peaks = parsed
-            try:
-                self._last_reset_date = date.fromisoformat(data.get('last_reset_date'))
-            except Exception:
-                self._last_reset_date = min(
-                    (dt_util.as_local(stamp).date() for stamp, _ in parsed),
-                    default=dt_util.as_local(dt_util.now()).date(),
-                )
-        else:
-            self._top_five_peaks = []
-            self._last_reset_date = dt_util.as_local(dt_util.now()).date()
+    async def _maintain_peaks(self, now):
+        """Archive outages must not suppress the current control or budget cycle."""
+        try:
+            await self._async_reset_peaks_for_year(now)
+        except Exception:
+            _LOGGER.exception("Peak archive update failed for %s. Will retry.", self._zone)
 
     async def _async_save_peaks(self):
-        serializable = []
-        for timestamp, load in self._top_five_peaks or []:
-            try:
-                ts_out = timestamp.isoformat() if hasattr(timestamp, "isoformat") else str(timestamp)
-                serializable.append((ts_out, load))
-            except Exception:
-                continue
-        await self._store.async_save({
-            'top_five_peaks': serializable,
-            'last_reset_date': self._last_reset_date.isoformat(),
+        async with self._peaks_lock:
+            if not self._peaks_closed:
+                await self._commit_peaks(dt_util.as_local(dt_util.now()))
+
+    async def _commit_peaks(self, now):
+        """One writer. Journal, verify archive, then replace live board and marker."""
+        if now.year < self._last_reset_date.year:
+            return
+        self._archive_dirty = True
+        if self._pending_peaks:
+            await peak_archive.verified_save(
+                self._pending_store, peak_archive.pack(self._pending_peaks)
+            )
+        rows = self._top_five_peaks + self._pending_peaks
+        await peak_archive.snapshot(self._archive_store, rows, now, dt_util.as_local)
+        active = peak_archive.rank(rows, dt_util.as_local).get(str(now.year), [])
+        marker = date(now.year, 1, 1)
+        await peak_archive.verified_save(self._store, {
+            "top_five_peaks": peak_archive.pack(active),
+            "last_reset_date": marker.isoformat(),
         })
+        self._top_five_peaks = active
+        self._last_reset_date = marker
+        if self._pending_peaks:
+            await peak_archive.verified_save(self._pending_store, [])
+            self._pending_peaks = []
+        self._archive_dirty = False
 
     async def _async_load_biases(self):
         """Load bias values and histories from persistent storage with version check."""

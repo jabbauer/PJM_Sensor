@@ -4,6 +4,14 @@
 
 This release targets **Home Assistant 2026.10 or later**. It uses HA's shared HTTP session and validation engine; NumPy is pinned to the version in the HA 2026.10 dependency constraints. Earlier HA releases are not declared supported by this package.
 
+## Annual peak archive (unreleased)
+
+Back up your Home Assistant configuration **before the first January update** if you want to retain the current board across an upgrade. Version 2.3.1 clears prior-year entries at rollover. This development branch snapshots the available records on first load and updates a private local archive as peaks are recorded. No sensor selection or extra API key is required.
+
+Each prediction entity retains up to five tracked peaks per calendar year indefinitely. The current year is provisional. The live `top_five_peaks` list still starts fresh on January 1 in Home Assistant's time zone. Archived records never set the live threshold or spend curtailment minutes. The archive cannot restore already erased years or certify that a full summer was observed.
+
+If archive verification fails, the integration logs the failure, retains the previous live store and retries on updates. Check storage availability and keep the backup. Pending observations are recoverable after restart only if their journal write succeeded. Restore from a verified backup in an isolated instance before attempting recovery. Do not replace a newer live board with an old copy. Historical browsing is planned for a separate release.
+
 ## Installation
 
 Add `https://github.com/jabbauer/PJM_Sensor` as a custom integration repository in HACS, download it, and restart Home Assistant. For a manual install, copy **`custom_components/pjm`** into your HA configuration directory, then restart. The directory must be named `pjm`.
@@ -11,6 +19,22 @@ Add `https://github.com/jabbauer/PJM_Sensor` as a custom integration repository 
 Open **Settings → Devices & services → Add integration → PJM Sensor**. Choose your zone, optional PJM subscription key, and desired sensors. Without your own key, the form limits selection to three sensors. Saved option changes reload the integration automatically.
 
 If upgrading from an old manual install, back up your configuration and remove the obsolete `custom_components/PJM_sensor` code directory after installing the canonical `pjm` directory. Do not delete the integration's configuration entry or `.storage` files. Existing schema-1 entries migrate to schema 2, retaining sensors, zone, thresholds and API key. Schema-2 entries remain schema 2.
+
+## Changing settings
+
+In Home Assistant, open **Settings → Devices & services → PJM Sensor → Configure**. Version 2.3.1 uses one form. Review the selected sensors and zone before saving. A change reloads the PJM entry automatically and may briefly interrupt its entities. You do not need to restart Home Assistant Core to edit settings. Installing new integration code is a separate step.
+
+### Planned configuration changes
+
+The following grouped menu is **planned and unavailable in 2.3.1**. Existing settings will carry forward. Changing one group will preserve the others.
+
+| Group | What you can change |
+|---|---|
+| Sensors | Select prices, load, forecasts and peak predictions. Review affected entities before removing sensors used in automations. |
+| Peak prediction | Adjust zonal and system thresholds in MW, accuracy threshold and experimental model selection. |
+| Peak protection | Select a cover mode and daily allowance of 1–180 minutes. The mode limit still applies. Changing settings will preserve minutes already used. |
+| Connection and zone | Change the zone or explicitly keep, replace or remove the subscription key. Changing zones can change entity identities. Day-ahead prices require a supported zone. |
+| Polling (later release) | Keep the default compatibility schedule or opt into fewer early day-ahead checks. This may delay discovery of early prices or corrections. Real-time pricing keeps its five-minute schedule. |
 
 ## Sensors
 
@@ -54,6 +78,18 @@ The sensor fetches the HA local day's UTC window for the configured zone's mappe
 **If a refresh fails or the current interval is missing, keep the last published price as the best available estimate.** `price_stale` then becomes true; `price_interval_start` and `price_as_of` retain that price's provenance. `as_of` describes the latest fetched curve, which can differ from the retained state's provenance. With no price ever received, the sensor is unavailable until it obtains one. The last numeric value is held in memory; persistence of that price across a Home Assistant restart is not provided.
 
 The new-day curve is fetched once complete, and incomplete curves are retried on subsequent polls. Day-ahead pricing is offered only for mapped supported zones, not the PJM-RTO aggregate. The setup form rejects unsupported combinations.
+
+## How to interpret peaks and prices
+
+**Tracked peaks.** The annual `top_five_peaks` list ranks observed instantaneous readings. A short spike can win a day, and the list can include weekends, holidays and winter dates. The 98% risk threshold and cover modes are integration policies. Neither a stored peak nor an activation proves that the full official hour was covered.
+
+**PJM capacity.** [PJM Manual 19, §4.3, Peak Load Allocation](https://www.pjm.com/-/media/DotCom/documents/manuals/m19.ashx#page=20) explains why the regional result can differ. For June through September, PJM adds estimated load reductions to hourly metered load, finds each eligible weekday's maximum excluding holidays, then selects the five highest daily results. For example, [PJM designated July 3, 2026 a holiday](https://www.pjm.com/-/media/DotCom/committees-groups/subcommittees/las/2026/20261218/20261218-item-05---review-of-preliminary-summer-2026-loads.pdf#page=2). In the [2026 results](https://www.pjm.com/-/media/DotCom/planning/res-adeq/load-forecast/summer-2026-peaks-and-5cps.pdf#page=1), hour ending 18 Eastern covers 4–5 PM Chicago time. Other hours can qualify.
+
+**ComEd transmission.** [PJM tariff Attachment M-2, Part I, §§2–4](https://www.pjm.com/pjmfiles/directory/etariff/MasterTariffs/23TariffSections/18111.pdf) uses ComEd's own five summer peak hours on distinct days for network service. The ComEd row at PJM's regional peaks answers a different question. The customer contribution (NSPLC) uses loss-adjusted demand and system scaling. [ComEd Hourly Pricing, Rate BESH, Sheet 37.1](https://www.comed.com/cdn/assets/v3/assets/blt3ebb3fed6084be2a/blt86ebee5fe6ed02f8/6aa02102cad5be96d2a2b30d/2026_Ratebook.pdf?branch=prod_alias#page=64) applies a monthly kW charge beginning January 2027. A negative household reading alone does not establish a retail credit.
+
+**Market timing and polling.** [PJM Manual 11, §2.3.1, Bidding & Operations Time Line](https://www.pjm.com/-/media/DotCom/documents/manuals/m11.ashx) describes the day-ahead market schedule. The 1:30 PM Eastern posting target does not guarantee every Data Miner row is available then. [Data Miner access rules](https://www.pjm.com/markets-and-operations/etools/data-miner-2) limit non-members to six connections per minute. The planned 61-second startup wait is an integration safeguard against a second burst after a reboot. PJM does not prescribe that delay.
+
+**Planned forecasting.** A separate experimental RTO ranking will apply Manual 19 eligibility in Shadow. Existing automations will continue to use the live list and flags. This ranking is outside the archive change.
 
 ## Experimental diagnostics
 

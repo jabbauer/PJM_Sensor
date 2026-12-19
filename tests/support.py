@@ -42,7 +42,7 @@ class Clock:
 
 
 class Store:
-    def __init__(self,*args): self.data=None
+    def __init__(self,*args,**kwargs): self.data=None; self.key=args[2]
     async def async_load(self): return self.data
     async def async_save(self,data): self.data=data.copy()
 
@@ -84,6 +84,7 @@ def load_sensor():
             json=json,logging=logging,os=os,urllib=urllib,time_module=time_module,
             np=np,SensorEntity=Entity,SensorStateClass=SimpleNamespace(MEASUREMENT='measurement'),
             Store=Store,dt_util=Clock,_LOGGER=logging.getLogger('release_tests'),
+            peak_archive=module('peak_archive'),
             Throttle=lambda _:lambda fn:fn,async_track_point_in_utc_time=track,
             aiohttp=SimpleNamespace(ClientError=ClientError,ClientTimeout=ClientTimeout),
             CurtailmentBudget=module('curtailment').CurtailmentBudget,
