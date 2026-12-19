@@ -1,5 +1,5 @@
 """
-PJM Sensor Integration — 2.3.1 (timed dispatch, daily budget, timestamped LMP)
+PJM Sensor Integration — 2.4.0b1 (timed dispatch, daily budget, timestamped LMP)
 --------------------------------------------------------------------------
 
 Cover5CP production peak_hour_active with config cover_mode:
@@ -83,7 +83,7 @@ from .prices import parse_prices
 # Lock stack: same as hr90 (path-A only, short-not-later). Active logic: Cover5CP.
 # Source policy: Documents/Grok/_search_5cp_cover.py Cover5CP (prefer_on_hour=True).
 # Shadow: persistent belief params + JSONL tape (does not arm).
-INTEGRATION_VERSION = "2.3.1"
+INTEGRATION_VERSION = "2.4.0b1"
 # Preserve the compatible learned-bias schema across this maintenance release.
 BIAS_STORE_VERSION = "grok_cover5cp_v2_modes"
 

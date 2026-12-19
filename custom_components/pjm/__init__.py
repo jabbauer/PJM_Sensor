@@ -19,6 +19,15 @@ DOMAIN = "pjm"
 PLATFORMS = [Platform.SENSOR]
 
 
+async def async_setup(hass, config):
+    """Register the read-only local history API once across entry reloads."""
+    from homeassistant.components import websocket_api
+    from .history import history
+
+    websocket_api.async_register_command(hass, history)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up PJM from a config entry."""
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)

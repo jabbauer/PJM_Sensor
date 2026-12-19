@@ -274,7 +274,7 @@ class NetworkTests(unittest.TestCase):
 class ReleaseTests(unittest.TestCase):
     def test_metadata_and_migration_reload(self):
         manifest=json.loads((SOURCE/'manifest.json').read_text())
-        self.assertEqual(manifest['version'],'2.3.1')
+        self.assertEqual(manifest['version'],'2.4.0b1')
         self.assertEqual(manifest['iot_class'],'cloud_polling')
         tree=ast.parse((SOURCE/'__init__.py').read_text())
         constants=module('const')

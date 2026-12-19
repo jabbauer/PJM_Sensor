@@ -1,16 +1,18 @@
 # PJM Sensor
 
-**Version 2.3.1** — PJM grid load, load forecasts, coincident-peak predictions, and zonal electricity prices for Home Assistant.
+**Version 2.4.0b1 (local preview)** — PJM grid load, load forecasts, coincident-peak predictions, and zonal electricity prices for Home Assistant.
 
 This release targets **Home Assistant 2026.10 or later**. It uses HA's shared HTTP session and validation engine; NumPy is pinned to the version in the HA 2026.10 dependency constraints. Earlier HA releases are not declared supported by this package.
 
-## Annual peak archive (unreleased)
+## Annual peak archive
 
 Back up your Home Assistant configuration **before the first January update** if you want to retain the current board across an upgrade. Version 2.3.1 clears prior-year entries at rollover. This development branch snapshots the available records on first load and updates a private local archive as peaks are recorded. No sensor selection or extra API key is required.
 
 Each prediction entity retains up to five tracked peaks per calendar year indefinitely. The current year is provisional. The live `top_five_peaks` list still starts fresh on January 1 in Home Assistant's time zone. Archived records never set the live threshold or spend curtailment minutes. The archive cannot restore already erased years or certify that a full summer was observed.
 
-If archive verification fails, the integration logs the failure, retains the previous live store and retries on updates. Check storage availability and keep the backup. Pending observations are recoverable after restart only if their journal write succeeded. Restore from a verified backup in an isolated instance before attempting recovery. Do not replace a newer live board with an old copy. Historical browsing is planned for a separate release.
+If archive verification fails, the integration logs the failure, retains the previous live store and retries on updates. Check storage availability and keep the backup. Pending observations are recoverable after restart only if their journal write succeeded. Restore from a verified backup in an isolated instance before attempting recovery. Do not replace a newer live board with an old copy.
+
+Dashboards can read archived years through the authenticated Home Assistant WebSocket command `{"type":"pjm/peak_history","entity_id":"sensor.coincident_peak_prediction_pjm_rto"}`. Use your prediction entity ID. Read permission is required. Each year contains offset-aware timestamp and MW pairs in `peaks`, local dates, time zone, coverage, revision, snapshot time and a provisional flag. An empty object means no matching history. The command performs no PJM polling. Household billing and the Grid Watch dashboard are separate local companion features.
 
 ## Installation
 
@@ -69,7 +71,7 @@ Secure remains the setup and migration default. Intermediate is the preferred ca
 - `curtailment_minutes_used` is usage accounted at the most recent decision; `max_daily_curtailment_minutes` is the effective cap.
 - `predicted_peak`, `observed_peak`, `observed_peak_time`, `top_five_peaks`, forecast derivatives and learning diagnostics remain available.
 - The five-peak history remains visible through December and resets on **January 1 in the Home Assistant time zone**. If HA is offline then, it catches up on the first update after restart. The reset marker is saved so reloading does not clear the current year's board again.
-- `integration_version` is `2.3.1`. Compatible learned-bias data retain their existing internal schema tag.
+- `integration_version` is `2.4.0b1`. Compatible learned-bias data retain their existing internal schema tag.
 
 ## Day-ahead hourly prices
 
