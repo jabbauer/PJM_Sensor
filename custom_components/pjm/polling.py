@@ -79,6 +79,18 @@ def classify(rows, day, zone):
     return "partial"
 
 
+def outlook_due(now, day, zone, rows):
+    """Look for the next Eastern market day, even when today is complete."""
+    if now < datetime.combine(day, time(12), EASTERN):
+        return False
+    tomorrow = day + timedelta(days=1)
+    expected = [
+        t for t in starts(tomorrow, zone) if t.astimezone(EASTERN).date() <= tomorrow
+    ]
+    received = {datetime.fromisoformat(row["start_utc"]) for row in rows}
+    return any(t not in received for t in expected)
+
+
 def deadline(success, zone, kind, enabled):
     if kind == "complete":
         return None

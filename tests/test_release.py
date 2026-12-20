@@ -209,7 +209,7 @@ class PricesTests(unittest.TestCase):
         async def fetch(**kwargs): calls.append(kwargs); return []
         api._fetch_da_hrl_lmp_items=fetch
         finish(api.async_update_da_hrl_lmp('COMED'))
-        self.assertEqual(calls[0]['time_string'],'11/01/2026 05:00:00to11/02/2026 05:59:59')
+        self.assertEqual(calls[0]['time_string'],'11/01/2026 05:00:00to11/03/2026 05:59:59')
 
 
 class NetworkTests(unittest.TestCase):

@@ -43,6 +43,12 @@ class Feed:
         return {
             "lmp_day": day,
             "intervals": rows,
+            "future": [
+                {"start_utc": t.isoformat(), "price": 20}
+                for t in policy.starts(day + timedelta(days=1), Clock.DEFAULT_TIME_ZONE)
+                if self.complete and Clock.now().hour >= 12
+                and t.astimezone(policy.EASTERN).date() == day + timedelta(days=1)
+            ],
             "as_of": stamp.isoformat(),
             "pnode_id": 33092371,
             "healthy": self.healthy,

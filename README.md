@@ -54,9 +54,9 @@ Saving during protection is blocked until the displayed recheck time. A stale ed
 
 ### Day-ahead schedules
 
-Compatibility is the default. The utility zone selects the pricing node. Home Assistant’s configured time zone defines the delivery day and displayed hours. Optimized polling is opt-in and applies only when the sole missing interval is the final local hour beginning at the next Eastern midnight. The next probe is due in 30 minutes or at noon Eastern (11 AM Central), whichever comes first. Eastern households keep five-minute recovery for any incomplete day. Selecting another utility zone does not shift the household clock. Normal five-minute updates continue to select the current price, including both fall 1 AM intervals. Complete curves stop routine probes. Failures or other gaps resume five-minute recovery. Skips never change the retrieval timestamp.
+Compatibility is the default. The utility zone selects the pricing node. Home Assistant’s configured time zone defines the delivery day and displayed hours. Optimized polling is opt-in and applies only when the sole missing interval is the final local hour beginning at the next Eastern midnight. The next probe is due in 30 minutes or at noon Eastern (11 AM Central), whichever comes first. Eastern households keep five-minute recovery for any incomplete day. Selecting another utility zone does not shift the household clock. Normal five-minute updates continue to select the current price, including both fall 1 AM intervals. From noon Eastern, the same request also checks for the next market publication, even if today is complete. Routine probes stop when today and all expected intervals from that publication are present. Failures or other gaps resume five-minute recovery. Skips never change the retrieval timestamp.
 
-To request a correction or react to a confirmed publication, call the **PJM Sensor refresh day-ahead prices** action (`pjm.refresh_day_ahead`) on the price entity. It uses the same startup gate and request budget. There is no publication poller. On an ideal aligned day this reduces 132 morning probes to 22. An early release can appear up to 25 minutes later plus scheduler and provider delays. These are scheduling estimates.
+To request a correction or react to a confirmed publication, call the **PJM Sensor refresh day-ahead prices** action (`pjm.refresh_day_ahead`) on the price entity. It uses the same startup gate and request budget. No separate feed is required. On an ideal aligned day this reduces 132 morning probes to 22. An early release can appear up to 25 minutes later plus scheduler and provider delays. These are scheduling estimates.
 
 PJM-only installations need no other integration. When paired, install HVAC Manager with version 1 polling recognition first. An unrecognized consumer retains compatibility behavior. Select compatibility before reverting the consumer. Commission over seven complete delivery days before release.
 
@@ -97,11 +97,22 @@ Secure remains the setup and migration default. Intermediate is the preferred ca
 
 ## Day-ahead hourly prices
 
-The sensor fetches the HA local day's UTC window for the configured zone's mapped pricing node. **`hourly_prices`** is the authoritative list of `{start_utc, start_local, price}` intervals. It retains both repeated autumn hours and handles 23/25-hour days. Numeric attributes `0`–`23` are convenience views in the HA time zone; a missing or repeated hour is `null` rather than an invented average. The current state selects the matching UTC interval.
+The existing day-ahead sensor requests today and tomorrow together in one UTC window for the configured zone's mapped pricing node. **`hourly_prices`** is the authoritative list of `{start_utc, start_local, price}` intervals. It retains both repeated autumn hours and handles 23/25-hour days. Numeric attributes `0`–`23` are convenience views in the HA time zone; a missing or repeated hour is `null` rather than an invented average. The current state selects the matching UTC interval.
 
-**If a refresh fails or the current interval is missing, keep the last published price as the best available estimate.** `price_stale` then becomes true; `price_interval_start` and `price_as_of` retain that price's provenance. `as_of` describes the latest fetched curve, which can differ from the retained state's provenance. With no price ever received, the sensor is unavailable until it obtains one. The last numeric value is held in memory; persistence of that price across a Home Assistant restart is not provided.
+**If a refresh fails or the current interval is missing, keep the last published price as the best available estimate.** `price_stale` then becomes true; `price_interval_start` and `price_as_of` retain that price's provenance. `as_of` describes the latest fetched curve, which can differ from the retained state's provenance. With no price ever received, the sensor is unavailable until it obtains one. The two local curves are cached by entry, zone and pricing node. At local midnight the sensor promotes the next curve with its original timestamps and tries to revalidate it. On restart it checks the saved time zone, node and delivery intervals before reusing prices.
 
-The new-day curve is fetched once complete, and incomplete curves are retried on subsequent polls. Day-ahead pricing is offered only for mapped supported zones, not the PJM-RTO aggregate. The setup form rejects unsupported combinations.
+The existing entity adds four attributes. No extra sensor is needed.
+
+| Attribute | Meaning |
+| --- | --- |
+| `tomorrow_lmp_day` | Next local date after `lmp_day`. |
+| `tomorrow_hourly_prices` | Published next-day intervals using the same fields and $/MWh as `hourly_prices`. Empty before publication. |
+| `tomorrow_as_of` | UTC retrieval time of the accepted next-day data, or null. |
+| `tomorrow_complete` | True only when every actual hour of tomorrow's local date is present, including both repeated hours in autumn. |
+
+On a normal Central day the next Eastern market publication covers today's last hour and 23 hours of tomorrow. That is sufficient to stop requests even though `tomorrow_complete` remains false. Eastern households normally see all 24 tomorrow hours. Incomplete or corrected prices never become forecasts. Use UTC interval starts when comparing across clocks.
+
+ Day-ahead pricing is offered only for mapped supported zones, not the PJM-RTO aggregate. The setup form rejects unsupported combinations.
 
 ## How to interpret peaks and prices
 

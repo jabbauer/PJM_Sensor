@@ -68,7 +68,7 @@ from .const import (
 )
 from .curtailment import CurtailmentBudget
 from . import peak_archive
-from .prices import parse_prices
+from .prices import interval_start, parse_prices
 
 # Bias-store version tag. Defined here — stock PJM const.py does NOT export
 # INTEGRATION_VERSION; importing it crashes platform setup and HA reports
@@ -318,6 +318,9 @@ class PJMSensor(SensorEntity):
         self._da_hrl_pnode_id = None
         self._da_hrl_pnode_name = None
         self._da_hrl_intervals = []
+        self._outlook = {}
+        self._price_store = None
+        self._revalidate = False
         self._da_hrl_stale = True
         self._da_kind = "partial"
         self._da_failed = False
@@ -399,6 +402,13 @@ class PJMSensor(SensorEntity):
             )
             attr["as_of"] = self._da_hrl_as_of
             attr["hourly_prices"] = self._da_hrl_intervals
+            if self._da_hrl_day:
+                tomorrow = self._da_hrl_day + timedelta(days=1)
+                future = self._outlook.get(tomorrow.isoformat(), {})
+                attr["tomorrow_lmp_day"] = tomorrow.isoformat()
+                attr["tomorrow_hourly_prices"] = future.get("intervals", [])
+                attr["tomorrow_as_of"] = future.get("as_of")
+                attr["tomorrow_complete"] = future.get("kind") == "complete"
             attr["hour_labels_timezone"] = str(dt_util.DEFAULT_TIME_ZONE)
             attr["price_stale"] = self._da_hrl_stale
             attr["price_interval_start"] = self._da_hrl_price_start
@@ -415,6 +425,14 @@ class PJMSensor(SensorEntity):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
+        if self._type == CONF_DA_HRL_LMP:
+            node = ZONE_TO_PNODE_ID[self._identifier]
+            key = f"pjm_prices_{self._pjm_data.entry_id}_{self._identifier}_{node}"
+            self._price_store = Store(self.hass, 1, key, atomic_writes=True)
+            try:
+                self._restore_prices(await self._price_store.async_load())
+            except (ValueError, TypeError, KeyError, AttributeError, OSError):
+                _LOGGER.warning("Ignoring unreadable day-ahead cache")
         self._pjm_data.register(self)
 
     async def async_update(self):
@@ -493,6 +511,52 @@ class PJMSensor(SensorEntity):
         if lmp is not None:
             self._state = lmp
 
+    def _remember(self, day, rows, stamp, node, name):
+        zone = dt_util.DEFAULT_TIME_ZONE
+        kind = polling.classify(rows, day, zone)
+        if not rows or kind == "invalid":
+            return False
+        previous = self._outlook.get(day.isoformat(), {})
+        starts = {row["start_utc"] for row in rows}
+        if any(row["start_utc"] not in starts for row in previous.get("intervals", [])):
+            # A truncated response cannot refresh the timestamp of missing quotes.
+            return False
+        self._outlook[day.isoformat()] = {
+            "kind": kind, "intervals": rows, "as_of": stamp,
+            "pnode_id": node, "pnode_name": name,
+        }
+        return True
+
+    def _restore_prices(self, cache):
+        zone = dt_util.DEFAULT_TIME_ZONE
+        if not cache or cache.get("timezone") != str(zone):
+            return
+        today = dt_util.now().date()
+        for day in (today, today + timedelta(days=1)):
+            item = cache["days"].get(day.isoformat())
+            if not item or item["pnode_id"] != ZONE_TO_PNODE_ID[self._identifier]:
+                continue
+            stamp = datetime.fromisoformat(item["as_of"])
+            if stamp.tzinfo is None or stamp > dt_util.utcnow():
+                continue
+            self._remember(day, item["intervals"], item["as_of"], item["pnode_id"], item.get("pnode_name"))
+        self._revalidate = True
+
+    def _select_day(self, day):
+        item = self._outlook.get(day.isoformat())
+        if not item:
+            return
+        self._da_hrl_intervals = item["intervals"]
+        self._da_hrl_by_hour = {}
+        for row in self._da_hrl_intervals:
+            hour = dt_util.as_local(datetime.fromisoformat(row["start_utc"])).hour
+            self._da_hrl_by_hour[hour] = row["price"] if hour not in self._da_hrl_by_hour else None
+        self._da_hrl_day = day
+        self._da_hrl_as_of = item["as_of"]
+        self._da_hrl_pnode_id = item["pnode_id"]
+        self._da_hrl_pnode_name = item["pnode_name"]
+        self._da_kind = item["kind"]
+
     async def update_da_hrl_lmp(self):
         """Select a UTC interval, never an Eastern hour indexed by a local clock."""
         now = dt_util.now()
@@ -502,31 +566,46 @@ class PJMSensor(SensorEntity):
         limit = polling.cutoff(today, zone)
         enabled = bool(limit and getattr(self._pjm_data, "optimized", False) and
                        polling.compatible(getattr(self,"hass",None), getattr(self,"entity_id",None)))
-        force, self._force_price = self._force_price, False
+        tomorrow = today + timedelta(days=1)
+        self._outlook = {key: value for key, value in self._outlook.items()
+                         if key in (today.isoformat(), tomorrow.isoformat())}
+        rollover = self._da_hrl_day != today
+        if rollover:
+            self._select_day(today)
+        future = self._outlook.get(tomorrow.isoformat(), {})
+        seek = polling.outlook_due(current, today, zone, future.get("intervals", []))
+        force, self._force_price = self._force_price or self._revalidate, False
+        self._revalidate = False
         waiting = (enabled and current < limit and self._da_kind == "pending" and not self._da_failed
                    and self._da_due and current < self._da_due and self._da_hrl_as_of
                    and current >= datetime.fromisoformat(self._da_hrl_as_of))
-        if (force or self._da_hrl_day != today or self._da_failed or
+        if (force or rollover or seek or self._da_failed or
                 (self._da_kind != "complete" and not waiting)):
             curve = await self._pjm_data.async_update_da_hrl_lmp(self._identifier)
             current = dt_util.utcnow()
-            rows = (curve or {}).get("intervals") or []
-            kind = polling.classify(rows,today,zone)
-            self._da_failed = (not rows or kind=="invalid" or not curve.get("healthy",True)
-                               or curve.get("lmp_day")!=today or current.astimezone(zone).date()!=today)
-            if not self._da_failed:
-                raw = dict(curve.get("by_hour") or {})
-                self._da_hrl_by_hour = {h: raw.get(h) for h in range(24)}
-                self._da_hrl_day = today
-                self._da_hrl_as_of = curve["as_of"]
-                self._da_hrl_pnode_id = curve.get("pnode_id")
-                self._da_hrl_pnode_name = curve.get("pnode_name")
-                self._da_hrl_intervals = rows
-                self._da_kind = kind
-                self._da_due = polling.deadline(datetime.fromisoformat(self._da_hrl_as_of),
-                                                zone,kind,enabled)
-            else:
+            self._da_failed = True
+            changed = False
+            if curve and curve.get("lmp_day") == today and current.astimezone(zone).date() == today:
+                for day, key, health in ((today, "intervals", "healthy"),
+                                         (tomorrow, "future", "future_healthy")):
+                    if curve.get(health, True) and self._remember(
+                        day, curve.get(key, []), curve["as_of"],
+                        curve.get("pnode_id"), curve.get("pnode_name")
+                    ):
+                        changed = True
+                        if day == today:
+                            self._da_failed = False
+                            self._select_day(today)
+            if self._da_failed:
                 self._da_due = current + polling.FIVE
+            else:
+                self._da_due = polling.deadline(datetime.fromisoformat(self._da_hrl_as_of),
+                                                zone, self._da_kind, enabled)
+            if changed and self._price_store and not self._pjm_data.closed:
+                try:
+                    await self._price_store.async_save({"timezone": str(zone), "days": self._outlook})
+                except OSError:
+                    _LOGGER.warning("Day-ahead cache write failed")
         polling.publish(self,current,enabled)
         # Keep the last published price as the best available estimate when a
         # refresh fails or the current interval is missing. Preserve provenance.
@@ -4679,7 +4758,7 @@ class PJMData:
         return round(sum(values) / len(values), 2)
 
     async def async_update_da_hrl_lmp(self, zone: str):
-        """Fetch day-ahead hourly LMPs for a transmission zone (once-per-day use).
+        """Fetch two local delivery days together and validate them independently.
 
         Important: filter by zone **hub pnode_id** (ZONE_TO_PNODE_ID), not the Zone
         text filter alone. Zone returns every pricing node in the zone; with a
@@ -4708,7 +4787,7 @@ class PJMData:
         # occurrences of a repeated autumn hour and the next EPT date if needed.
         start_local = dt_util.as_local(dt_util.now()).replace(hour=0, minute=0, second=0, microsecond=0)
         start_utc = dt_util.as_utc(start_local)
-        end_utc = dt_util.as_utc(start_local + timedelta(days=1)) - timedelta(seconds=1)
+        end_utc = dt_util.as_utc(start_local + timedelta(days=2)) - timedelta(seconds=1)
         time_string = (
             start_utc.strftime("%m/%d/%Y %H:%M:%S")
             + "to"
@@ -4722,9 +4801,15 @@ class PJMData:
             if items is None or dt_util.now().date() != today_local:
                 return None
 
-            parsed = parse_da_hrl_lmp_items(
-                items, zone=zone, prefer_pnode_id=pnode_id
-            )
+            tomorrow = today_local + timedelta(days=1)
+            groups = {today_local: [], tomorrow: []}
+            for item in items:
+                stamp = interval_start(item)
+                if stamp is None or dt_util.as_local(stamp).date() not in groups:
+                    return None
+                groups[dt_util.as_local(stamp).date()].append(item)
+            parsed = parse_da_hrl_lmp_items(groups[today_local], zone, pnode_id)
+            future = parse_da_hrl_lmp_items(groups[tomorrow], zone, pnode_id)
             by_hour = {h: parsed["by_hour"].get(h) for h in range(24)}
             n_filled = sum(1 for v in by_hour.values() if v is not None)
             lmp_day = today_local
@@ -4756,6 +4841,8 @@ class PJMData:
                 "pnode_name": parsed.get("pnode_name"),
                 "intervals": parsed.get("intervals") or [],
                 "healthy": parsed["healthy"],
+                "future": future["intervals"],
+                "future_healthy": future["healthy"],
             }
 
         except Exception as err:

@@ -88,7 +88,7 @@ def load_sensor():
             Throttle=lambda _:lambda fn:fn,async_track_point_in_utc_time=track,
             aiohttp=SimpleNamespace(ClientError=ClientError,ClientTimeout=ClientTimeout),
             CurtailmentBudget=module('curtailment').CurtailmentBudget,
-            parse_prices=module('prices').parse_prices)
+            interval_start=module('prices').interval_start,parse_prices=module('prices').parse_prices)
     exec(compile(ast.parse((SOURCE/'const.py').read_text()),'const.py','exec'),ns)
     tree=ast.parse((SOURCE/'sensor.py').read_text(encoding='utf-8'))
     assignments=[n for n in tree.body if isinstance(n,ast.Assign)
