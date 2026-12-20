@@ -38,9 +38,11 @@ If upgrading from an old manual install, back up your configuration and remove t
 
 In Home Assistant, open **Settings → Devices & services → PJM Sensor → Configure**. Version 2.3.1 uses one form. Review the selected sensors and zone before saving. A change reloads the PJM entry automatically and may briefly interrupt its entities. You do not need to restart Home Assistant Core to edit settings. Installing new integration code is a separate step.
 
-### Planned configuration changes
+### Development branch menu
 
-The following grouped menu is **planned and unavailable in 2.3.1**. Existing settings will carry forward. Changing one group will preserve the others.
+Configure opens the menu below. Reconfigure also opens the connection editor. A blank key replacement keeps the stored key. Remove requires an explicit choice and at most three selected sensors. Review identities before confirming a zone change. Affected automations and dashboards may need new inputs.
+
+Saving during protection is blocked until the displayed recheck time. A stale editor must be reopened. A failed reload attempts to restore the old settings once and posts a Home Assistant notification. Changes retain the current day's observed maximum and activation time for unchanged regions.
 
 | Group | What you can change |
 |---|---|

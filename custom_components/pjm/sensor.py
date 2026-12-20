@@ -33,6 +33,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
+from .settings import effective
 from .dispatch import DATA_KEY
 from .const import (
     DOMAIN,
@@ -208,15 +209,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     # Collapse any leftover *_experimental unique_ids before adding entities
     _cleanup_experimental_registry(hass, entry)
 
-    zone = entry.data["zone"]
-    selected_sensors = entry.data["sensors"]
+    settings = effective(entry)
+    zone = settings["zone"]
+    selected_sensors = settings["sensors"]
     def start_task(coro):
         return entry.async_create_background_task(
             hass, coro, "PJM initial refresh", eager_start=False
         )
 
     pjm_data = PJMData(
-        hass.data[DATA_KEY], entry.data.get(CONF_API_KEY), start_task, entry.runtime_data
+        hass.data[DATA_KEY], settings.get(CONF_API_KEY), start_task, entry.runtime_data
     )
 
     @callback
@@ -254,17 +256,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             dev.append(PJMSensor(pjm_data, sensor_type, zone, None))
         elif sensor_type in (CONF_COINCIDENT_PEAK_PREDICTION_ZONE, CONF_COINCIDENT_PEAK_PREDICTION_SYSTEM):
             if sensor_type == CONF_COINCIDENT_PEAK_PREDICTION_ZONE:
-                peak_threshold = entry.data.get("peak_threshold_zone", DEFAULT_PEAK_THRESHOLD_ZONE)
+                peak_threshold = settings.get("peak_threshold_zone", DEFAULT_PEAK_THRESHOLD_ZONE)
             else:
-                peak_threshold = entry.data.get("peak_threshold_system", DEFAULT_PEAK_THRESHOLD_SYSTEM)
-            accuracy_threshold = entry.data.get(CONF_ACCURACY_THRESHOLD, DEFAULT_ACCURACY_THRESHOLD)
-            cover_mode = entry.data.get(CONF_COVER_MODE, DEFAULT_COVER_MODE)
-            experimental = bool(entry.data.get(CONF_EXPERIMENTAL_COINCIDENT, False))
+                peak_threshold = settings.get("peak_threshold_system", DEFAULT_PEAK_THRESHOLD_SYSTEM)
+            accuracy_threshold = settings.get(CONF_ACCURACY_THRESHOLD, DEFAULT_ACCURACY_THRESHOLD)
+            cover_mode = settings.get(CONF_COVER_MODE, DEFAULT_COVER_MODE)
+            experimental = bool(settings.get(CONF_EXPERIMENTAL_COINCIDENT, False))
             dev.append(CoincidentPeakPredictionSensor(
                 pjm_data, zone if sensor_type == CONF_COINCIDENT_PEAK_PREDICTION_ZONE else PJM_RTO_ZONE,
                 peak_threshold, accuracy_threshold, sensor_type, hass, entry_id=entry.entry_id,
                 cover_mode=cover_mode, experimental_coincident=experimental,
-                max_daily_curtailment_minutes=entry.data.get(
+                max_daily_curtailment_minutes=settings.get(
                     CONF_MAX_CURTAILMENT_MINUTES, DEFAULT_MAX_CURTAILMENT_MINUTES)))
         else:
             dev.append(PJMSensor(pjm_data, sensor_type, identifier, None))
@@ -881,6 +883,13 @@ class CoincidentPeakPredictionSensor(SensorEntity):
                 self._budget.restore(data, now, self._daily_limit_seconds, resume=True)
                 self._peak_hour_active = self._budget.active
                 if data and data.get("day") == now.date().isoformat():
+                    peak = data.get("daily_max")
+                    stamp = data.get("daily_max_at")
+                    if isinstance(peak,(float,int)) and np.isfinite(peak) and stamp:
+                        observed = dt_util.as_local(datetime.fromisoformat(stamp))
+                        if observed.date()==now.date() and observed.timestamp()<=now.timestamp():
+                            self._max_daily_load = peak
+                            self._max_daily_load_time = observed
                     self._high_risk_day = data.get("high_risk_day") is True
                     self._cover5cp_armed_any = bool(data.get("armed"))
                     self._cover5cp_first_arm_h = data.get("first_arm_h")
@@ -897,6 +906,9 @@ class CoincidentPeakPredictionSensor(SensorEntity):
             data = self._budget.snapshot()
             until = self._budget.deadline(dt_util.now(), self._daily_limit_seconds)
             same_day = data["day"] == self._current_prediction_date.isoformat()
+            if same_day and self._max_daily_load_time is not None:
+                data.update(daily_max=self._max_daily_load,
+                            daily_max_at=self._max_daily_load_time.isoformat())
             data.update(armed=same_day and self._cover5cp_armed_any,
                         first_arm_h=self._cover5cp_first_arm_h if same_day else None,
                         high_risk_day=same_day and self._high_risk_day,
@@ -911,6 +923,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         self._schedule_dispatch_timers(dt_util.now())
         if self._pjm_data is not None:
             self._pjm_data.register(self)
+            self._pjm_data.registered.predictors.append(self)
 
     async def async_will_remove_from_hass(self):
         self._timers_enabled = False

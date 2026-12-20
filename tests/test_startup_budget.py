@@ -132,6 +132,17 @@ class StartupBudgetTests(unittest.TestCase):
         self.assertFalse(reloaded._cover5cp_armed_any)
         self.assertIsNone(reloaded._cover5cp_first_arm_h)
 
+    def test_reload_keeps_dated_high_and_drops_prior_day(self):
+        sensor = self.sensor()
+        sensor._max_daily_load = 45000
+        sensor._max_daily_load_time = Clock.now()
+        finish(sensor.async_will_remove_from_hass())
+        restored = self.sensor(sensor._budget_store.data)
+        self.assertEqual(restored._max_daily_load, 45000)
+        self.assertEqual(restored._max_daily_load_time, Clock.now())
+        Clock.value += timedelta(days=1)
+        self.assertIsNone(self.sensor(sensor._budget_store.data)._max_daily_load)
+
     def test_inactive_risk_is_not_authorization(self):
         saved = self.active()._budget_store.data
         saved["active"] = False

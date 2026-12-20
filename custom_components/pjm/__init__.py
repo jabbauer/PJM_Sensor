@@ -1,7 +1,6 @@
 """The PJM integration."""
 from __future__ import annotations
 
-import asyncio
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -52,16 +51,53 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up PJM from a config entry."""
     # Each reload has its own registration barrier. HA awaits entity addition
     # during forwarding, but never needs to await a provider response.
-    entry.runtime_data = asyncio.Event()
+    from .settings import Runtime
+    entry.runtime_data = Runtime()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.runtime_data.set()
-    entry.async_on_unload(entry.add_update_listener(_async_update_options))
+    previous = (dict(entry.data),dict(getattr(entry, "options", {})))
+    runtime = entry.runtime_data
+
+    async def changed(hass, current):
+        if current.runtime_data is not runtime or not runtime.is_set():
+            return
+        if previous == (current.data, current.options):
+            return
+        await _async_update_options(hass, current, previous)
+
+    entry.async_on_unload(entry.add_update_listener(changed))
     return True
 
 
-async def _async_update_options(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Rebuild sensors after saved configuration changes."""
-    await hass.config_entries.async_reload(entry.entry_id)
+async def _async_update_options(hass: HomeAssistant, entry: ConfigEntry, previous=None) -> None:
+    """Own reload and attempt one rollback if the new entry fails."""
+    if previous is None:
+        await hass.config_entries.async_reload(entry.entry_id)
+        return
+    from homeassistant.components import persistent_notification
+
+    runtime = entry.runtime_data
+    runtime.clear()
+    attempted = dict(entry.data), dict(entry.options)
+
+    async def reload_once():
+        try:
+            return await hass.config_entries.async_reload(entry.entry_id)
+        except Exception as exc:
+            _LOGGER.error("PJM reload failed (%s)", type(exc).__name__)
+            return False
+
+    if await reload_once():
+        return
+    recovered = False
+    if attempted == (entry.data, entry.options):
+        hass.config_entries.async_update_entry(entry, data=previous[0], options=previous[1])
+        recovered = await reload_once()
+    persistent_notification.async_create(
+        hass, "PJM settings could not be applied. " + (
+            "Previous settings restored." if recovered else "Check the integration and reload it."
+        ), title="PJM Sensor", notification_id=f"pjm_reload_{entry.entry_id}"
+    )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

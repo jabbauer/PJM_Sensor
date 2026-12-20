@@ -95,12 +95,9 @@ async def main():
     values=schema({'zone':'COMED'})
     assert values['cover_mode']=='secure'
     assert values['max_daily_curtailment_minutes']==120
-    options=PJMOptionsFlowHandler(SimpleNamespace(data={}))
-    selected=options._build_schema(dict(zone='COMED',instantaneous_total_load=True,
-        cover_mode='intermediate',max_daily_curtailment_minutes=120))
-    values=selected({'zone':'COMED'})
-    assert values['instantaneous_total_load'] is True
-    assert values['cover_mode']=='intermediate'
+    options=PJMOptionsFlowHandler(SimpleNamespace(data={"zone":"COMED","sensors":["instantaneous_total_load"]},options={"cover_mode":"intermediate"}))
+    form=await options.async_step_protection()
+    assert form["data_schema"]({})["cover_mode"]=="intermediate"
     print('PASS: real HA imports and both form schemas')
     await check_archive()
     await check_dispatch()
