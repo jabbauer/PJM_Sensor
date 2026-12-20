@@ -26,7 +26,7 @@ async def async_setup(hass, config):
     from homeassistant.core import callback
     from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
-    from .history import history
+    from .history import history, sensors
     from .dispatch import DATA_KEY, Dispatcher, single_send
 
     if DATA_KEY not in hass.data:
@@ -44,6 +44,7 @@ async def async_setup(hass, config):
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop)
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_CLOSE, detach)
     websocket_api.async_register_command(hass, history)
+    websocket_api.async_register_command(hass, sensors)
     return True
 
 
