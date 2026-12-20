@@ -252,7 +252,7 @@
       },
       "polling": {
         "title": "Day-ahead polling",
-        "description": "Compatibility checks incomplete curves every five minutes. Optimized can wait 30 minutes for the final future Chicago hour before 11 AM. Earlier publications may appear up to 25 minutes later plus provider or scheduler delays. Real-time prices stay on their normal schedule. Incompatible consumers keep compatibility polling.",
+        "description": "Compatibility checks incomplete curves every five minutes. Optimized can wait up to 30 minutes before noon Eastern only when the sole missing hour starts at the next Eastern midnight. Eastern households retain five-minute checks. Earlier publications may appear up to 25 minutes later plus provider or scheduler delays. Real-time prices stay on their normal schedule. Incompatible consumers keep compatibility polling.",
         "data": {
           "polling": "Day-ahead policy"
         }

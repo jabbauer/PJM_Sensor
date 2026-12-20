@@ -30,11 +30,11 @@ class Feed:
         if self.fail:
             return None
         day = Clock.now().date()
-        starts = policy.starts(day, CT)
+        starts = policy.starts(day, Clock.DEFAULT_TIME_ZONE)
         rows = [
             {
                 "start_utc": t.isoformat(),
-                "start_local": t.astimezone(CT).isoformat(),
+                "start_local": t.astimezone(Clock.DEFAULT_TIME_ZONE).isoformat(),
                 "price": i - 10 + self.adjust,
             }
             for i, t in enumerate(starts)
@@ -68,6 +68,51 @@ class Schedule(unittest.TestCase):
     def update(self):
         finish(self.sensor.update_da_hrl_lmp())
         return self.feed.registered.prices[self.sensor.entity_id]
+
+    def test_utility_selection_does_not_set_household_clock(self):
+        self.addCleanup(setattr, Clock, "DEFAULT_TIME_ZONE", Clock.DEFAULT_TIME_ZONE)
+        self.addCleanup(setattr, Clock, "value", Clock.value)
+        for name, eligible in [
+            ("America/New_York", False),
+            ("America/Detroit", False),
+            ("America/Indiana/Indianapolis", False),
+            ("America/Indiana/Knox", True),
+            ("US/Central", True),
+            ("America/Denver", False),
+        ]:
+            zone = Clock.DEFAULT_TIME_ZONE = ZoneInfo(name)
+            for date, count in [
+                ("2026-07-02", 24),
+                ("2026-03-08", 23),
+                ("2026-11-01", 25),
+            ]:
+                for utility in ("AEP", "COMED"):
+                    with self.subTest(zone=name, day=date, utility=utility):
+                        self.reset()
+                        self.sensor._identifier = utility
+                        Clock.value = datetime.fromisoformat(date).replace(
+                            tzinfo=zone, hour=8
+                        )
+                        meta = self.update()
+                        self.assertEqual(meta["zone"], utility)
+                        self.assertEqual(
+                            meta["policy"], "optimized" if eligible else "compatibility"
+                        )
+                        self.assertEqual(len(self.sensor._da_hrl_intervals), count - 1)
+                        Clock.value += timedelta(minutes=5)
+                        self.update()
+                        self.assertEqual(len(self.feed.calls), 1 if eligible else 2)
+                        Clock.value = Clock.value.replace(hour=10, minute=55)
+                        due = datetime.fromisoformat(self.update()["due"])
+                        if eligible:
+                            self.assertEqual(due.astimezone(policy.EASTERN).hour, 12)
+                        self.feed.complete = True
+                        Clock.value += timedelta(minutes=5)
+                        self.assertIsNone(self.update()["due"])
+                        self.assertEqual(len(self.sensor._da_hrl_intervals), count)
+                        Clock.value = Clock.value.replace(hour=23)
+                        self.update()
+                        self.assertEqual(self.sensor.native_value, count - 11)
 
     def test_every_phase_and_dst(self):
         for date, count in [("2026-07-02", 24), ("2026-03-08", 23), ("2026-11-01", 25)]:

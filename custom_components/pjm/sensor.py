@@ -499,10 +499,11 @@ class PJMSensor(SensorEntity):
         today = dt_util.as_local(now).date()
         current = dt_util.as_utc(now)
         zone = dt_util.DEFAULT_TIME_ZONE
-        enabled = bool(getattr(self._pjm_data, "optimized", False) and
+        limit = polling.cutoff(today, zone)
+        enabled = bool(limit and getattr(self._pjm_data, "optimized", False) and
                        polling.compatible(getattr(self,"hass",None), getattr(self,"entity_id",None)))
         force, self._force_price = self._force_price, False
-        waiting = (enabled and now.astimezone(zone).hour < 11 and self._da_kind == "pending" and not self._da_failed
+        waiting = (enabled and current < limit and self._da_kind == "pending" and not self._da_failed
                    and self._da_due and current < self._da_due and self._da_hrl_as_of
                    and current >= datetime.fromisoformat(self._da_hrl_as_of))
         if (force or self._da_hrl_day != today or self._da_failed or
@@ -3641,7 +3642,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
             await self._async_save_shadow_belief()
 
     def _local_hour(self, now=None):
-        """Local clock hour (America/Chicago via HA dt_util)."""
+        """Local clock hour in Home Assistant’s configured time zone."""
         if now is None:
             now = dt_util.now()
         try:

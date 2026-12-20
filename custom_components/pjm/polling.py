@@ -36,6 +36,17 @@ def starts(day, zone):
     return [a + timedelta(hours=i) for i in range(int((b - a).total_seconds() / 3600))]
 
 
+def cutoff(day, zone):
+    """Only defer when next Eastern midnight opens the last local slot."""
+    boundary = datetime.combine(day + timedelta(days=1), time.min, EASTERN)
+    last = datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(
+        UTC
+    ) - timedelta(hours=1)
+    if last != boundary.astimezone(UTC):
+        return None
+    return datetime.combine(day, time(12), EASTERN).astimezone(UTC)
+
+
 def classify(rows, day, zone):
     """A complete delivery day is an exact set of real UTC starts."""
     expected = starts(day, zone)
@@ -63,11 +74,7 @@ def classify(rows, day, zone):
         return "invalid"
     if len(seen) == len(expected):
         return "complete"
-    if (
-        getattr(zone, "key", None) == "America/Chicago"
-        and set(seen) == set(expected[:-1])
-        and expected[-1].astimezone(EASTERN).date() > day
-    ):
+    if cutoff(day, zone) is not None and set(seen) == set(expected[:-1]):
         return "pending"
     return "partial"
 
@@ -76,11 +83,9 @@ def deadline(success, zone, kind, enabled):
     if kind == "complete":
         return None
     local = success.astimezone(zone)
-    if enabled and kind == "pending" and local.hour < 11:
-        cutoff = local.replace(hour=11, minute=0, second=0, microsecond=0).astimezone(
-            UTC
-        )
-        return min(success + timedelta(minutes=30), cutoff)
+    limit = cutoff(local.date(), zone)
+    if enabled and kind == "pending" and limit and success < limit:
+        return min(success + timedelta(minutes=30), limit)
     return success + FIVE
 
 
