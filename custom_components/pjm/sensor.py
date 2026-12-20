@@ -20,24 +20,21 @@ from datetime import datetime, date, time, timezone, timedelta
 import json
 import logging
 import os
-import urllib.parse
-import time as time_module
 
-import aiohttp
 import numpy as np
 
 from homeassistant.components.sensor import SensorEntity
 from homeassistant.components.sensor import SensorStateClass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_NAME
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import Throttle
 from homeassistant.util import dt as dt_util
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .dispatch import DATA_KEY
 from .const import (
     DOMAIN,
     CONF_API_KEY,
@@ -214,7 +211,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
     zone = entry.data["zone"]
     selected_sensors = entry.data["sensors"]
-    pjm_data = PJMData(async_get_clientsession(hass), entry.data.get(CONF_API_KEY))
+    pjm_data = PJMData(hass.data[DATA_KEY], entry.data.get(CONF_API_KEY))
+
+    @callback
+    def unload_client():
+        pjm_data.dispatcher.unload(pjm_data)
+
+    entry.async_on_unload(unload_client)
     dev = []
 
     for sensor_type in selected_sensors:
@@ -404,8 +407,13 @@ class PJMSensor(SensorEntity):
     @Throttle(MIN_TIME_BETWEEN_UPDATES_INSTANTANEOUS)
     async def update_load(self):
         load = await self._pjm_data.async_update_instantaneous(self._identifier)
-        if load is not None:
-            self._state = load
+        if load is None:
+            return
+        stamp = self._pjm_data.observed[self._identifier]
+        if stamp <= getattr(self, "_last_source", float("-inf")):
+            return
+        self._last_source = stamp
+        self._state = load
 
         # 2) Append to a rolling history
         now_utc = datetime.now(timezone.utc)
@@ -629,8 +637,9 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         self._last_load_update = None
         
         # Forecast update trackers
-        self._last_daily_forecast_update = None
+        self._last_daily_forecast_attempt = None
         self._last_short_forecast_update = None
+        self._last_short_forecast_attempt = None
         self._last_kinematics_update = None
         
         # Predicted peak (from daily and short forecast refinements)
@@ -1086,8 +1095,9 @@ class CoincidentPeakPredictionSensor(SensorEntity):
             self._daily_peak_occurred = False
             self._predicted_peak = None
             self._predicted_peak_time = None
-            self._last_daily_forecast_update = None
+            self._last_daily_forecast_attempt = None
             self._last_short_forecast_update = None
+            self._last_short_forecast_attempt = None
             self._max_daily_load = None
             self._max_daily_load_time = None
             self._error_recorded = False
@@ -1287,6 +1297,10 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         try:
             load_val = await self._pjm_data.async_update_instantaneous(self._zone)
             if load_val is not None:
+                stamp = self._pjm_data.observed[self._zone]
+                if stamp <= getattr(self, "_last_source", float("-inf")):
+                    return False
+                self._last_source = stamp
                 now = dt_util.now()
                 self._state = load_val
                 self._load_history.append((now, load_val))
@@ -1481,7 +1495,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         if self._predicted_peak_time is None:
             _LOGGER.info("Predicted peak time is None. Fetching daily forecast (initialization).")
             await self._update_daily_forecast()
-            self._last_daily_forecast_update = now
+            self._last_daily_forecast_attempt = now
             self._weighted_peak_prediction()
             # After DA init: freeze only if peak_ref + grace is already past
             # (e.g. reboot 5pm with 3pm peak → freeze; reboot 5pm with 4pm peak → keep going).
@@ -1551,10 +1565,10 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         _LOGGER.info("Maybe Update Forecast - Time to peak:", time_to_peak)
 
         if (time_to_peak is None or time_to_peak > timedelta(hours=2)) and (
-            not self._last_daily_forecast_update or (now - self._last_daily_forecast_update) >= timedelta(hours=1)
+            not self._last_daily_forecast_attempt or (now - self._last_daily_forecast_attempt) >= timedelta(hours=1)
         ):
             await self._update_daily_forecast()
-            self._last_daily_forecast_update = now
+            self._last_daily_forecast_attempt = now
             self._weighted_peak_prediction()
         elif (
             time_to_peak is not None
@@ -1562,9 +1576,9 @@ class CoincidentPeakPredictionSensor(SensorEntity):
             and not self._daily_peak_occurred
         ):
             # Include slightly negative ttp (past predicted but still refining)
-            if (not self._last_short_forecast_update or (now - self._last_short_forecast_update) >= timedelta(minutes=5)):
+            if (not self._last_short_forecast_attempt or (now - self._last_short_forecast_attempt) >= timedelta(minutes=5)):
                 await self._update_short_forecast()
-                self._last_short_forecast_update = now
+                self._last_short_forecast_attempt = now
                 self._weighted_peak_prediction()
 
     async def _update_daily_forecast(self):
@@ -1691,6 +1705,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
                 # Adaptive early-bias: skip when hour-match already pulled earlier
                 if not self._hour_match_corrected:
                     self._apply_adaptive_short_time_bias()
+                self._last_short_forecast_update = now
             else:
                 # Clear if insufficient data
                 self._forecasted_roc = 0.0
@@ -4367,299 +4382,164 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         })
 
 class PJMData:
-    """Get and parse data from PJM with coordinated API rate limiting using your API key or fetched subscription key."""
-    def __init__(self, websession, api_key):
-        self._websession = websession
+    """One entry generation. Transport state survives entry reloads."""
+
+    def __init__(self, dispatcher, api_key):
+        self.dispatcher = dispatcher
+        self.closed = False
         self._subscription_key = api_key
-        self._request_times = deque(maxlen=6)
-        self._lock = asyncio.Lock()
+        self.observed = {}
 
-    async def _rate_limit(self):
-        async with self._lock:
-            now = time_module.time()
-            # Remove timestamps older than 60 seconds
-            while self._request_times and now - self._request_times[0] >= 60:
-                self._request_times.popleft()
+    def _cycle(self):
+        if self.closed or self.dispatcher.closed:
+            raise asyncio.CancelledError
+        return int(dt_util.utcnow().timestamp()) // 300
 
-            if len(self._request_times) >= 6:
-                wait_time = 60 - (now - self._request_times[0]) + 1
-                _LOGGER.warning("PJM API rate limit reached. Waiting %.2f seconds.", wait_time)
-                await asyncio.sleep(wait_time)
-                # Clean up again after sleep
-                now = time_module.time()
-                while self._request_times and now - self._request_times[0] >= 60:
-                    self._request_times.popleft()
+    async def _read(self, endpoint, params, priority, day=None, *, price_hour=None):
+        day = day or dt_util.now().date()
+        cycle = self._cycle()
 
-            self._request_times.append(now)
+        def valid():
+            if dt_util.now().date() != day:
+                return False
+            return price_hour is None or self._price_hour(dt_util.utcnow()) == price_hour
 
-    def _get_headers(self):
-        return {
-            'Ocp-Apim-Subscription-Key': self._subscription_key,
-            'Content-Type': 'application/json',
-        }
-
-    @staticmethod
-    def _validate_response(response):
-        """Do not follow redirects with the nonstandard PJM credential header."""
-        if 300 <= response.status < 400:
-            raise aiohttp.ClientError("PJM redirect rejected")
-        response.raise_for_status()
-
-    async def _get_subscription_key(self):
-        if self._subscription_key:
-            return
-        try:
-            async with self._websession.get(RESOURCE_SUBSCRIPTION_KEY,
-                    timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as response:
-                self._validate_response(response)
-                data = await response.json()
-                self._subscription_key = data.get('subscriptionKey')
-                if not self._subscription_key:
-                    _LOGGER.error("No subscription key found in response from %s", RESOURCE_SUBSCRIPTION_KEY)
-        except Exception as err:
-            _LOGGER.error("Failed to get subscription key: %s", err)
+        if not self._subscription_key:
+            data = await self.dispatcher.get(
+                self, RESOURCE_SUBSCRIPTION_KEY, {}, None, 0, cycle, valid
+            )
+            key = (data or {}).get("subscriptionKey")
+            if not isinstance(key, str) or not key.strip():
+                return None
+            self._subscription_key = key
+        data = await self.dispatcher.get(
+            self, endpoint, params, self._subscription_key, priority, cycle, valid
+        )
+        rows = (data or {}).get("items")
+        return rows if isinstance(rows, list) else None
 
     async def async_update_instantaneous(self, zone):
-        retries = 3
-        backoff = 10  # seconds
-        for attempt in range(retries):
-            await self._rate_limit()
-            if not self._subscription_key:
-                await self._get_subscription_key()
-
-            end_time_utc = datetime.now(timezone.utc)
-            start_time_utc = end_time_utc - timedelta(minutes=10)
-            time_string = start_time_utc.strftime('%m/%d/%Y %H:%Mto') + end_time_utc.strftime('%m/%d/%Y %H:%M')
-            params = {
-                'rowCount': '100',
-                'sort': 'datetime_beginning_utc',
-                'order': 'Desc',
-                'startRow': '1',
-                'isActiveMetadata': 'true',
-                'fields': 'area,instantaneous_load',
-                'datetime_beginning_utc': time_string,
-            }
-            resource = f"{RESOURCE_INSTANTANEOUS}?{urllib.parse.urlencode(params)}"
-            headers = self._get_headers()
-
+        cycle = self._cycle()
+        end_time_utc = dt_util.utcnow()
+        start_time_utc = end_time_utc - timedelta(minutes=10)
+        time_string = start_time_utc.strftime('%m/%d/%Y %H:%Mto') + end_time_utc.strftime('%m/%d/%Y %H:%M')
+        params = {
+            'rowCount': '100',
+            'sort': 'datetime_beginning_utc',
+            'order': 'Desc',
+            'startRow': '1',
+            'isActiveMetadata': 'true',
+            'fields': 'area,instantaneous_load,datetime_beginning_utc',
+            'datetime_beginning_utc': time_string,
+        }
+        cache = self.dispatcher.cache_for(cycle, self._subscription_key)
+        bounds = (RESOURCE_INSTANTANEOUS, time_string)
+        if (bounds, zone) in cache:
+            stamp, value = cache[bounds, zone]
+            if end_time_utc.timestamp() - stamp <= 600:
+                self.observed[zone] = stamp
+                return value
+        rows = await self._read(RESOURCE_INSTANTANEOUS, params, 0)
+        cache = self.dispatcher.cache_for(cycle, self._subscription_key)
+        latest = {}
+        oldest = dt_util.utcnow() - timedelta(minutes=10)
+        for item in rows or []:
             try:
-                async with self._websession.get(resource, headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as response:
-                    self._validate_response(response)
-                    if response.status == 429:
-                        _LOGGER.warning("PJM API rate limit exceeded (429). Retrying in %d seconds.", backoff)
-                        await asyncio.sleep(backoff)
-                        backoff *= 2
-                        continue
-
-                    data = await response.json()
-                    if not data:
-                        _LOGGER.error("No load data returned for zone %s", zone)
-                        return None
-
-                    items = data["items"]
-                    for item in items:
-                        if item["area"] == zone:
-                            return int(round(item["instantaneous_load"]))
-
-                    _LOGGER.error("Couldn't find load data for zone %s", zone)
-                    return None
-
-            except (asyncio.TimeoutError, aiohttp.ClientError) as err:
-                _LOGGER.error("Could not get load data from PJM: %s", err)
-                await asyncio.sleep(backoff)
-                backoff *= 2
-            except Exception as err:
-                _LOGGER.error("Unexpected error fetching load data: %s", err)
-                return None
-
-        _LOGGER.error("Exhausted retries to get instantaneous load data.")
+                area = item["area"]
+                stamp = datetime.fromisoformat(item["datetime_beginning_utc"])
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                if not isinstance(area, str) or not oldest <= stamp <= end_time_utc:
+                    continue
+                value = int(round(item["instantaneous_load"]))
+                if area not in latest or stamp > latest[area][0]:
+                    latest[area] = (stamp, value)
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+        for area, (stamp, value) in latest.items():
+            cache[bounds, area] = (stamp.timestamp(), value)
+        if zone in latest:
+            self.observed[zone] = latest[zone][0].timestamp()
+            return latest[zone][1]
         return None
 
     async def async_update_forecast(self, zone):
-        retries = 3
-        backoff = 10
-        for attempt in range(retries):
-            await self._rate_limit()
-            if not self._subscription_key:
-                await self._get_subscription_key()
-
-            midnight_local = dt_util.as_local(dt_util.now()).replace(hour=0, minute=0, second=0, microsecond=0)
-            start_time_utc = dt_util.as_utc(midnight_local)
-            end_time_utc = dt_util.as_utc(midnight_local + timedelta(days=1)) - timedelta(seconds=1)
-            time_string = start_time_utc.strftime('%m/%d/%Y %H:%Mto') + end_time_utc.strftime('%m/%d/%Y %H:%M')
-            params = {
-                'rowCount': '100',
-                'order': 'Asc',
-                'startRow': '1',
-                'isActiveMetadata': 'true',
-                'fields': 'forecast_datetime_ending_utc,forecast_load_mw',
-                'forecast_datetime_beginning_utc': time_string,
-                'forecast_area': zone,
-            }
-            resource = f"{RESOURCE_FORECAST}?{urllib.parse.urlencode(params)}"
-            headers = self._get_headers()
-
-            try:
-                async with self._websession.get(resource, headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as response:
-                    self._validate_response(response)
-                    if response.status == 429:
-                        _LOGGER.warning("PJM API rate limit exceeded (429). Retrying in %d seconds.", backoff)
-                        await asyncio.sleep(backoff)
-                        backoff *= 2
-                        continue
-
-                    full_data = await response.json()
-                    data = full_data["items"]
-                    forecast_data = []
-                    for item in data:
-                        forecast_hour_ending = datetime.strptime(item['forecast_datetime_ending_utc'], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc).astimezone()
-                        forecast_data.append({
-                            "forecast_hour_ending": forecast_hour_ending,
-                            "forecast_load_mw": int(item["forecast_load_mw"])
-                        })
-                    return forecast_data
-
-            except (asyncio.TimeoutError, aiohttp.ClientError) as err:
-                _LOGGER.error("Could not get forecast data from PJM: %s", err)
-                await asyncio.sleep(backoff)
-                backoff *= 2
-            except Exception as err:
-                _LOGGER.error("Unexpected error fetching forecast data: %s", err)
-                return None
-
-        _LOGGER.error("Exhausted retries to get forecast data.")
-        return None
+        midnight_local = dt_util.as_local(dt_util.now()).replace(hour=0, minute=0, second=0, microsecond=0)
+        start_time_utc = dt_util.as_utc(midnight_local)
+        end_time_utc = dt_util.as_utc(midnight_local + timedelta(days=1)) - timedelta(seconds=1)
+        time_string = start_time_utc.strftime('%m/%d/%Y %H:%Mto') + end_time_utc.strftime('%m/%d/%Y %H:%M')
+        params = {
+            'rowCount': '100',
+            'order': 'Asc',
+            'startRow': '1',
+            'isActiveMetadata': 'true',
+            'fields': 'forecast_datetime_ending_utc,forecast_load_mw',
+            'forecast_datetime_beginning_utc': time_string,
+            'forecast_area': zone,
+        }
+        return await self._forecast(RESOURCE_FORECAST, params, 2)
 
     async def async_update_short_forecast(self, zone):
-        retries = 3
-        backoff = 5  # seconds
-        for attempt in range(retries):
-            await self._rate_limit()
-            if not self._subscription_key:
-                await self._get_subscription_key()
+        params = {
+            'rowCount': '48',
+            'order': 'Asc',
+            'startRow': '1',
+            'fields': 'forecast_datetime_ending_utc,forecast_load_mw',
+            'evaluated_at_ept': '5MinutesAgo',
+            'forecast_area': zone,
+        }
+        return await self._forecast(RESOURCE_SHORT_FORECAST, params, 0)
 
-            params = {
-                'rowCount': '48',
-                'order': 'Asc',
-                'startRow': '1',
-                'fields': 'forecast_datetime_ending_utc,forecast_load_mw',
-                'evaluated_at_ept': '5MinutesAgo',
-                'forecast_area': zone,
-            }
-            resource = f"{RESOURCE_SHORT_FORECAST}?{urllib.parse.urlencode(params)}"
-            headers = self._get_headers()
+    async def _forecast(self, endpoint, params, priority):
+        cycle = self._cycle()
+        key = (endpoint, tuple(sorted(params.items())))
+        cache = self.dispatcher.cache_for(cycle, self._subscription_key)
+        if key in cache:
+            return [row.copy() for row in cache[key]]
+        rows = await self._read(endpoint, params, priority)
+        if not rows or (endpoint == RESOURCE_SHORT_FORECAST and len(rows) < 2):
+            return None
+        try:
+            result = [{
+                "forecast_hour_ending": datetime.strptime(
+                    item["forecast_datetime_ending_utc"], "%Y-%m-%dT%H:%M:%S"
+                ).replace(tzinfo=timezone.utc).astimezone(),
+                "forecast_load_mw": int(item["forecast_load_mw"]),
+            } for item in rows]
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+        self.dispatcher.cache_for(cycle, self._subscription_key)[key] = result
+        return [row.copy() for row in result]
 
-            try:
-                async with self._websession.get(resource, headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as response:
-                    self._validate_response(response)
-                    if response.status == 429:
-                        _LOGGER.warning("PJM API rate limit exceeded (429). Retrying in %d seconds.", backoff)
-                        await asyncio.sleep(backoff)
-                        backoff *= 2
-                        continue
-
-                    full_data = await response.json()
-                    data = full_data["items"]
-
-                    forecast_data = []
-                    for item in data:
-                        forecast_hour_ending = datetime.strptime(item['forecast_datetime_ending_utc'], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc).astimezone()
-                        forecast_data.append({
-                            "forecast_hour_ending": forecast_hour_ending,
-                            "forecast_load_mw": int(item["forecast_load_mw"])
-                        })
-                    return forecast_data
-
-            except (asyncio.TimeoutError, aiohttp.ClientError) as err:
-                _LOGGER.error("Could not get short forecast data from PJM: %s", err)
-                await asyncio.sleep(backoff)
-                backoff *= 2
-            except Exception as err:
-                _LOGGER.error("Unexpected error fetching short forecast data: %s", err)
-                return None
-
-        _LOGGER.error("Exhausted retries to get short forecast data.")
-        return None
+    @staticmethod
+    def _price_hour(now_utc):
+        start = now_utc.replace(minute=4, second=0, microsecond=0)
+        return start - timedelta(hours=1) if now_utc.minute < 5 else start
 
     async def async_update_lmp(self, pnode_id):
-        retries = 3
-        backoff = 10  # initial backoff interval in seconds
-        for attempt in range(retries):
-            await self._rate_limit()  # Ensure we respect the overall API rate limit
+        now_utc = dt_util.utcnow()
+        start_time_utc = self._price_hour(now_utc)
+        time_string = start_time_utc.strftime('%m/%d/%Y %H:%Mto') + now_utc.strftime('%m/%d/%Y %H:%M')
 
-            # Fetch subscription key if it's not already available
-            if not self._subscription_key:
-                await self._get_subscription_key()
+        params = {
+            'rowCount': '12',
+            'order': 'Asc',
+            'startRow': '1',
+            'datetime_beginning_utc': time_string,
+            'pnode_id': pnode_id,
+        }
 
-            # Define the time range for the LMP query (past ~1 hour)
-            now_utc = datetime.now(timezone.utc)
-            current_minute = now_utc.minute
-
-            if current_minute < 5:
-                # Adjust start time to the previous hour if current minute < 5
-                start_time_utc = now_utc.replace(minute=4, second=0, microsecond=0) - timedelta(hours=1)
-            else:
-                start_time_utc = now_utc.replace(minute=4, second=0, microsecond=0)
-
-            time_string = start_time_utc.strftime('%m/%d/%Y %H:%Mto') + now_utc.strftime('%m/%d/%Y %H:%M')
-
-            params = {
-                'rowCount': '12',
-                'order': 'Asc',
-                'startRow': '1',
-                'datetime_beginning_utc': time_string,
-                'pnode_id': pnode_id,
-            }
-
-            resource = f"{RESOURCE_LMP}?{urllib.parse.urlencode(params)}"
-            headers = self._get_headers()
-
-            try:
-                async with self._websession.get(resource, headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as response:
-                    self._validate_response(response)
-
-                    if response.status == 429:
-                        # API rate limit exceeded; perform exponential backoff and retry
-                        _LOGGER.warning("PJM API rate limit exceeded (429) while fetching LMP data. Retrying in %d seconds.", backoff)
-                        await asyncio.sleep(backoff)
-                        backoff *= 2
-                        continue
-
-                    data = await response.json()
-                    if not data:
-                        _LOGGER.error("No LMP data returned for pnode_id %s", pnode_id)
-                        return None
-
-                    items = data["items"]
-
-                    # Extract total LMP values specific to the requested pnode_id
-                    total_lmp_values = [float(item["total_lmp_rt"]) for item in items if item["pnode_id"] == pnode_id]
-
-                    if not total_lmp_values:
-                        _LOGGER.error("Couldn't find LMP data for pnode_id %s", pnode_id)
-                        return None
-
-                    # Calculate and return the average LMP value
-                    average_lmp = sum(total_lmp_values) / len(total_lmp_values)
-                    return round(average_lmp, 2)
-
-            except (asyncio.TimeoutError, aiohttp.ClientError) as err:
-                # Handle network-related errors and apply exponential backoff
-                _LOGGER.error("Could not get LMP avg data from PJM: %s", err)
-                await asyncio.sleep(backoff)
-                backoff *= 2
-            except Exception as err:
-                # Catch-all for other exceptions
-                _LOGGER.error("Unexpected error fetching LMP avg data: %s", err)
-                return None
-
-        # All retries have been exhausted
-        _LOGGER.error("Exhausted retries to get LMP data.")
-        return None
+        rows = await self._read(RESOURCE_LMP, params, 0, price_hour=start_time_utc)
+        try:
+            values = [float(item["total_lmp_rt"]) for item in rows or []
+                      if item["pnode_id"] == pnode_id]
+        except (KeyError, TypeError, ValueError):
+            return None
+        if not values:
+            if rows is not None:
+                _LOGGER.warning("PJM returned no matching real-time node")
+            return None
+        return round(sum(values) / len(values), 2)
 
     async def async_update_da_hrl_lmp(self, zone: str):
         """Fetch day-ahead hourly LMPs for a transmission zone (once-per-day use).
@@ -4698,79 +4578,54 @@ class PJMData:
             + end_utc.strftime("%m/%d/%Y %H:%M:%S")
         )
 
-        retries = 3
-        backoff = 10
-        for attempt in range(retries):
-            await self._rate_limit()
-            if not self._subscription_key:
-                await self._get_subscription_key()
-
-            try:
-                items = await self._fetch_da_hrl_lmp_items(
-                    pnode_id=pnode_id,
-                    zone=zone,
-                    time_string=time_string,
-                )
-                if items is None:
-                    # HTTP / network handled inside with retries via outer loop
-                    await asyncio.sleep(backoff)
-                    backoff *= 2
-                    continue
-
-                parsed = parse_da_hrl_lmp_items(
-                    items, zone=zone, prefer_pnode_id=pnode_id
-                )
-                by_hour = {h: parsed["by_hour"].get(h) for h in range(24)}
-                n_filled = sum(1 for v in by_hour.values() if v is not None)
-                lmp_day = today_local
-
-                if n_filled < 20:
-                    _LOGGER.warning(
-                        "da_hrl_lmps incomplete for %s pnode=%s: %d/24 hours "
-                        "from %d rows (day=%s)",
-                        zone,
-                        pnode_id,
-                        n_filled,
-                        len(items),
-                        lmp_day,
-                    )
-                else:
-                    _LOGGER.info(
-                        "da_hrl_lmps loaded %s pnode=%s (%s): %d/24 hours",
-                        zone,
-                        pnode_id,
-                        parsed.get("pnode_name"),
-                        n_filled,
-                    )
-
-                return {
-                    "by_hour": by_hour,
-                    "lmp_day": lmp_day,
-                    "as_of": dt_util.utcnow().isoformat(),
-                    "pnode_id": pnode_id,
-                    "pnode_name": parsed.get("pnode_name"),
-                    "intervals": parsed.get("intervals") or [],
-                }
-
-            except (asyncio.TimeoutError, aiohttp.ClientError) as err:
-                _LOGGER.error("Could not get da_hrl_lmps from PJM: %s", err)
-                await asyncio.sleep(backoff)
-                backoff *= 2
-            except Exception as err:
-                _LOGGER.error("Unexpected error fetching da_hrl_lmps: %s", err)
+        try:
+            items = await self._fetch_da_hrl_lmp_items(
+                pnode_id=pnode_id, zone=zone, time_string=time_string, day=today_local
+            )
+            if items is None or dt_util.now().date() != today_local:
                 return None
 
-        _LOGGER.error("Exhausted retries to get da_hrl_lmps for zone %s.", zone)
-        return None
+            parsed = parse_da_hrl_lmp_items(
+                items, zone=zone, prefer_pnode_id=pnode_id
+            )
+            by_hour = {h: parsed["by_hour"].get(h) for h in range(24)}
+            n_filled = sum(1 for v in by_hour.values() if v is not None)
+            lmp_day = today_local
 
-    async def _fetch_da_hrl_lmp_items(
-        self, pnode_id: int, zone: str, time_string: str
-    ):
-        """Page through da_hrl_lmps for one pnode until all hours collected or empty.
+            if n_filled < 20:
+                _LOGGER.warning(
+                    "da_hrl_lmps incomplete for %s pnode=%s: %d/24 hours "
+                    "from %d rows (day=%s)",
+                    zone,
+                    pnode_id,
+                    n_filled,
+                    len(items),
+                    lmp_day,
+                )
+            else:
+                _LOGGER.info(
+                    "da_hrl_lmps loaded %s pnode=%s (%s): %d/24 hours",
+                    zone,
+                    pnode_id,
+                    parsed.get("pnode_name"),
+                    n_filled,
+                )
 
-        Returns list of item dicts, or None on rate-limit / HTTP error (caller retries).
-        """
-        headers = self._get_headers()
+            return {
+                "by_hour": by_hour,
+                "lmp_day": lmp_day,
+                "as_of": dt_util.utcnow().isoformat(),
+                "pnode_id": pnode_id,
+                "pnode_name": parsed.get("pnode_name"),
+                "intervals": parsed.get("intervals") or [],
+            }
+
+        except Exception as err:
+            _LOGGER.error("Invalid day-ahead response (%s)", type(err).__name__)
+            return None
+
+    async def _fetch_da_hrl_lmp_items(self, pnode_id, zone, time_string, day):
+        """Publish only after all requested pages succeed."""
         all_items: list = []
         start_row = 1
         page_size = 100
@@ -4789,41 +4644,15 @@ class PJMData:
                 "pnode_id": str(pnode_id),
                 "row_is_current": "TRUE",
             }
-            resource = f"{RESOURCE_DA_HRL_LMP}?{urllib.parse.urlencode(params)}"
-            try:
-                async with self._websession.get(resource, headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as response:
-                    self._validate_response(response)
-                    if response.status == 429:
-                        _LOGGER.warning(
-                            "PJM API rate limit (429) for da_hrl_lmps zone=%s", zone
-                        )
-                        return None
-                    if response.status >= 400:
-                        body = await response.text()
-                        _LOGGER.error(
-                            "da_hrl_lmps HTTP %s zone=%s pnode=%s: %s",
-                            response.status,
-                            zone,
-                            pnode_id,
-                            body[:300],
-                        )
-                        return None
-                    data = await response.json()
-                    items = (data or {}).get("items") or []
-            except (asyncio.TimeoutError, aiohttp.ClientError):
-                raise
-
-            if not items:
-                break
+            items = await self._read(RESOURCE_DA_HRL_LMP, params, 1, day)
+            if items is None or any(not isinstance(row, dict) for row in items):
+                return None
             all_items.extend(items)
-            # Early exit once we clearly have a full day of rows
             if len(items) < page_size:
-                break
+                return all_items
             start_row += page_size
-            await self._rate_limit()
-
-        return all_items
+        # A full fifth page cannot establish completeness.
+        return None
 
 
 def parse_da_hrl_lmp_items(items, zone=None, prefer_pnode_id=None):

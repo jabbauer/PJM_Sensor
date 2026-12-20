@@ -20,10 +20,29 @@ PLATFORMS = [Platform.SENSOR]
 
 
 async def async_setup(hass, config):
-    """Register the read-only local history API once across entry reloads."""
+    """Keep the dispatcher and read-only history API across entry reloads."""
     from homeassistant.components import websocket_api
-    from .history import history
+    from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE, EVENT_HOMEASSISTANT_STOP
+    from homeassistant.core import callback
+    from homeassistant.helpers.aiohttp_client import async_create_clientsession
 
+    from .history import history
+    from .dispatch import DATA_KEY, Dispatcher, single_send
+
+    if DATA_KEY not in hass.data:
+        session = async_create_clientsession(hass, auto_cleanup=False, middlewares=(single_send,))
+        dispatcher = hass.data[DATA_KEY] = Dispatcher(session)
+
+        @callback
+        def stop(event):
+            dispatcher.shutdown()
+
+        @callback
+        def detach(event):
+            session.detach()
+
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop)
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_CLOSE, detach)
     websocket_api.async_register_command(hass, history)
     return True
 

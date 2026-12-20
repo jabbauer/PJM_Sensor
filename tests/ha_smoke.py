@@ -43,6 +43,51 @@ async def check_archive():
     print("PASS: annual rollover with real HA storage")
 
 
+async def check_dispatch():
+    """Wire real HA sessions and platform callbacks without provider I/O."""
+    from custom_components import pjm
+    from custom_components.pjm import sensor
+    from custom_components.pjm.dispatch import DATA_KEY
+    from homeassistant.const import EVENT_HOMEASSISTANT_STOP, EVENT_HOMEASSISTANT_CLOSE
+    from unittest.mock import AsyncMock
+
+    with TemporaryDirectory() as directory:
+        hass = HomeAssistant(directory)
+        with (
+            patch("homeassistant.components.websocket_api.async_register_command"),
+            patch("homeassistant.helpers.aiohttp_client._async_make_resolver", return_value=AsyncMock()),
+        ):
+            await pjm.async_setup(hass, {})
+        dispatcher = hass.data[DATA_KEY]
+        dispatcher.cooldown = dispatcher.clock() + 90
+        callbacks = []
+        entities = []
+        entry = SimpleNamespace(
+            data={"zone": "COMED", "sensors": [sensor.CONF_INSTANTANEOUS_TOTAL_LOAD]},
+            async_on_unload=callbacks.append,
+        )
+        with patch.object(sensor, "_cleanup_experimental_registry"):
+            for _ in range(2):
+                await sensor.async_setup_entry(
+                    hass, entry, lambda group, initial: entities.extend(group)
+                )
+                client = entities[-1]._pjm_data
+                assert client.dispatcher is dispatcher
+                task = asyncio.create_task(client.async_update_instantaneous("PJM RTO"))
+                await asyncio.sleep(0)
+                assert dispatcher.pending
+                callbacks.pop()()
+                await asyncio.gather(task, return_exceptions=True)
+                assert task.cancelled() and client.closed and not dispatcher.pending
+                assert not dispatcher.starts and dispatcher.cooldown > dispatcher.clock()
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+        await hass.async_block_till_done()
+        hass.bus.async_fire(EVENT_HOMEASSISTANT_CLOSE)
+        await hass.async_block_till_done()
+        assert dispatcher.closed and dispatcher.session.closed
+    print("PASS: real HA dispatcher setup, two entry generations and shutdown")
+
+
 async def main():
     flow=PJMConfigFlow()
     schema=flow._build_schema()
@@ -57,6 +102,7 @@ async def main():
     assert values['cover_mode']=='intermediate'
     print('PASS: real HA imports and both form schemas')
     await check_archive()
+    await check_dispatch()
 
 
 asyncio.run(main())

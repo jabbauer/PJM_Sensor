@@ -2,7 +2,15 @@
 
 **Version 2.4.0b1 (local preview)** — PJM grid load, load forecasts, coincident-peak predictions, and zonal electricity prices for Home Assistant.
 
-This release targets **Home Assistant 2026.10 or later**. It uses HA's shared HTTP session and validation engine; NumPy is pinned to the version in the HA 2026.10 dependency constraints. Earlier HA releases are not declared supported by this package.
+This release targets **Home Assistant 2026.10 or later**. It uses an HA-managed HTTP session shared by PJM entries and HA's validation engine. NumPy is pinned to the version in the HA 2026.10 dependency constraints. Earlier HA releases are not declared supported by this package.
+
+## Shared request budget (Stage 5A, development branch only)
+
+Every PJM entry in one Home Assistant process shares six starts per rolling 61 seconds, including the one-second guard. Key retrieval, each page and each retry consume one start. Identical concurrent requests share a send. Matching load and forecast consumers can also reuse successful readings during the same five-minute UTC cycle. A regional load reading requires its own source timestamp. Repeated timestamps cannot add another load history sample.
+
+An HTTP 429 pauses all entries according to Retry-After, or 60 then 120 seconds plus jitter when absent. Timeouts, connection failures and server errors have bounded retries. Each operation gets at most three attempts per page. A local queue wait does not imply a provider rejection. Entries keep their polling schedules. No settings or entity migrations are needed.
+
+Reloading an entry cancels its outstanding reads and keeps the shared limit. Restarting Core still loses this in-memory budget. The initial quiet period and nonblocking registration are planned for Stage 5B. Other processes and external API clients remain outside this limit.
 
 ## Annual peak archive
 

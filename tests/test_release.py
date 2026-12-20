@@ -3,7 +3,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+import asyncio
 from zoneinfo import ZoneInfo
 
 from support import Clock, Hass, SOURCE, ROOT, ClientError, finish, load_sensor, module
@@ -206,14 +206,21 @@ class PricesTests(unittest.TestCase):
         Clock.value=datetime(2026,11,1,12,tzinfo=Clock.DEFAULT_TIME_ZONE)
         api=ns.PJMData(None,'synthetic')
         calls=[]
-        async def no_wait(): pass
         async def fetch(**kwargs): calls.append(kwargs); return []
-        api._rate_limit=no_wait; api._fetch_da_hrl_lmp_items=fetch
+        api._fetch_da_hrl_lmp_items=fetch
         finish(api.async_update_da_hrl_lmp('COMED'))
         self.assertEqual(calls[0]['time_string'],'11/01/2026 05:00:00to11/02/2026 05:59:59')
 
 
 class NetworkTests(unittest.TestCase):
+    def client(self,ns,session):
+        now=[0]
+        def later(delay,run):
+            now[0]+=delay
+            return asyncio.get_running_loop().call_soon(run)
+        dispatcher=module('dispatch').Dispatcher(session,clock=lambda:now[0],later=later,jitter=lambda:1)
+        return ns.PJMData(dispatcher,'synthetic')
+
     def test_redirect_timeout_and_response_cleanup(self):
         ns,_=load_sensor()
         class Response:
@@ -222,21 +229,19 @@ class NetworkTests(unittest.TestCase):
             async def __aexit__(self,*args): self.closed=True
             def raise_for_status(self):
                 if self.status>=400: raise ClientError('HTTP error')
-            async def json(self): return {'items':[{'area':'PJM RTO','instantaneous_load':150000}]}
+            async def json(self): return {'items':[{'area':'PJM RTO','instantaneous_load':150000,'datetime_beginning_utc':Clock.utcnow().isoformat()}]}
         class Session:
             def __init__(self,status): self.status=status; self.calls=[]; self.responses=[]
             def get(self,url,**kwargs):
                 self.calls.append(kwargs); response=Response(self.status); self.responses.append(response)
                 return response
-        async def no_wait(*args): pass
         for status in (200,302,429):
-            session=Session(status); api=ns.PJMData(session,'synthetic-never-sent')
-            api._rate_limit=no_wait
-            with patch('asyncio.sleep',no_wait): result=finish(api.async_update_instantaneous('PJM RTO'))
+            session=Session(status); api=self.client(ns,session)
+            result=asyncio.run(api.async_update_instantaneous('PJM RTO'))
             self.assertEqual(result,150000 if status==200 else None)
             self.assertTrue(all(r.closed for r in session.responses))
             self.assertTrue(all(c['allow_redirects'] is False and c['timeout'].total==60 for c in session.calls))
-            self.assertEqual(len(session.calls),1 if status==200 else 3)
+            self.assertEqual(len(session.calls),3 if status==429 else 1)
 
     def test_body_timeout_retries_and_releases_response(self):
         ns,_=load_sensor()
@@ -248,11 +253,8 @@ class NetworkTests(unittest.TestCase):
             def raise_for_status(self): pass
             async def json(self): raise TimeoutError('synthetic timeout')
         session=SimpleNamespace(get=lambda *args,**kwargs:Response())
-        api=ns.PJMData(session,'synthetic')
-        async def no_wait(*args): pass
-        api._rate_limit=no_wait
-        with patch('asyncio.sleep',no_wait):
-            self.assertIsNone(finish(api.async_update_instantaneous('PJM RTO')))
+        api=self.client(ns,session)
+        self.assertIsNone(asyncio.run(api.async_update_instantaneous('PJM RTO')))
         self.assertEqual(len(closed),3)
 
     def test_broken_json_does_not_leak_response(self):
@@ -264,10 +266,8 @@ class NetworkTests(unittest.TestCase):
             async def __aexit__(self,*args): closed.append(True)
             def raise_for_status(self): pass
             async def json(self): raise ValueError('synthetic invalid JSON')
-        api=ns.PJMData(SimpleNamespace(get=lambda *args,**kwargs:Response()),'synthetic')
-        async def no_wait(*args): pass
-        api._rate_limit=no_wait
-        self.assertIsNone(finish(api.async_update_instantaneous('PJM RTO')))
+        api=self.client(ns,SimpleNamespace(get=lambda *args,**kwargs:Response()))
+        self.assertIsNone(asyncio.run(api.async_update_instantaneous('PJM RTO')))
         self.assertEqual(len(closed),1)
 
 
