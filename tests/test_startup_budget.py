@@ -86,9 +86,38 @@ class StartupBudgetTests(unittest.TestCase):
             budget.deadline(Clock.now(), 10800), Clock.utcnow() + timedelta(minutes=2)
         )
 
+    def test_reduced_limit_charges_elapsed_time_before_reload(self):
+        original = self.active(10)
+        Clock.value += timedelta(minutes=4)
+        budget = self.ns.CurtailmentBudget()
+        budget.restore(original._budget_store.data, Clock.now(), 600, resume=True)
+        self.assertEqual(budget.seconds, 840)
+        self.assertFalse(budget.active)
+        self.assertIsNone(budget.resume_until)
+
+    def test_contiguous_fresh_extension_preserves_activation(self):
+        original = self.active()
+        Clock.value += timedelta(minutes=1)
+        restored = self.sensor(original._budget_store.data)
+        Clock.value += timedelta(minutes=29)
+        restored._last_load_update = Clock.now()
+        restored._compute_peak_hour_active = lambda now: setattr(
+            restored, "_peak_hour_active", True
+        )
+        restored._check_peak_hour_active(Clock.now())
+        self.assertTrue(restored._peak_hour_active)
+        self.assertEqual(
+            restored._budget.last_activation, original._budget.last_activation
+        )
+        self.assertEqual(restored._budget.seconds, 1800)
+        self.assertIsNone(restored._budget.resume_until)
+
     def test_midnight_during_quiet_period(self):
         Clock.value = Clock.value.replace(hour=23, minute=59, second=25)
         original = self.active()
+        original._cover5cp_armed_any = True
+        original._cover5cp_first_arm_h = 23
+        finish(original._async_save_budget())
         Clock.value += timedelta(seconds=15)
         restored = self.sensor(original._budget_store.data)
         self.assertTrue(restored._peak_hour_active)
@@ -99,6 +128,9 @@ class StartupBudgetTests(unittest.TestCase):
         self.assertIsNone(restored._budget.last_activation)
         self.assertEqual(restored._budget.seconds, 0)
         self.assertFalse(self.sensor(original._budget_store.data)._peak_hour_active)
+        reloaded = self.sensor(restored._budget_store.data)
+        self.assertFalse(reloaded._cover5cp_armed_any)
+        self.assertIsNone(reloaded._cover5cp_first_arm_h)
 
     def test_inactive_risk_is_not_authorization(self):
         saved = self.active()._budget_store.data

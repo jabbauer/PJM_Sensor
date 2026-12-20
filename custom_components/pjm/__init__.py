@@ -1,6 +1,7 @@
 """The PJM integration."""
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -49,7 +50,11 @@ async def async_setup(hass, config):
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up PJM from a config entry."""
+    # Each reload has its own registration barrier. HA awaits entity addition
+    # during forwarding, but never needs to await a provider response.
+    entry.runtime_data = asyncio.Event()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.runtime_data.set()
     entry.async_on_unload(entry.add_update_listener(_async_update_options))
     return True
 

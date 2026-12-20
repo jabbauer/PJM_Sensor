@@ -215,7 +215,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             hass, coro, "PJM initial refresh", eager_start=False
         )
 
-    pjm_data = PJMData(hass.data[DATA_KEY], entry.data.get(CONF_API_KEY), start_task)
+    pjm_data = PJMData(
+        hass.data[DATA_KEY], entry.data.get(CONF_API_KEY), start_task, entry.runtime_data
+    )
 
     @callback
     def unload_client():
@@ -894,8 +896,10 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         async with self._budget_lock:
             data = self._budget.snapshot()
             until = self._budget.deadline(dt_util.now(), self._daily_limit_seconds)
-            data.update(armed=self._cover5cp_armed_any, first_arm_h=self._cover5cp_first_arm_h,
-                        high_risk_day=self._high_risk_day,
+            same_day = data["day"] == self._current_prediction_date.isoformat()
+            data.update(armed=same_day and self._cover5cp_armed_any,
+                        first_arm_h=self._cover5cp_first_arm_h if same_day else None,
+                        high_risk_day=same_day and self._high_risk_day,
                         resume_until=until.isoformat() if until else None)
             await self._budget_store.async_save(data)
 
@@ -951,6 +955,8 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         await self._maintain_peaks(now)
         self._refresh_decision_hour(now)
         if self._current_prediction_date != dt_util.as_local(now).date():
+            self._cover5cp_armed_any = False
+            self._cover5cp_first_arm_h = None
             self._high_risk_day = False
         elif self._last_load_update is not None:
             self._evaluate_5cp_risk()
@@ -1316,6 +1322,8 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         now = dt_util.now()  # Forecast/network waits must not backdate decisions.
         self._refresh_decision_hour(now)
         if self._current_prediction_date != dt_util.as_local(now).date():
+            self._cover5cp_armed_any = False
+            self._cover5cp_first_arm_h = None
             self._high_risk_day = False
         elif self._last_load_update is not None:
             self._evaluate_5cp_risk()
@@ -4447,7 +4455,8 @@ class CoincidentPeakPredictionSensor(SensorEntity):
 class PJMData:
     """One entry generation. Transport state survives entry reloads."""
 
-    def __init__(self, dispatcher, api_key, start_task=None):
+    def __init__(self, dispatcher, api_key, start_task=None, registered=None):
+        self.registered = registered
         self.start_task = start_task
         self.dispatcher = dispatcher
         self.closed = False
@@ -4464,7 +4473,8 @@ class PJMData:
 
     @property
     def waiting(self):
-        return self.dispatcher.clock() < self.dispatcher.boot_until
+        return ((self.registered is not None and not self.registered.is_set())
+                or self.dispatcher.clock() < self.dispatcher.boot_until)
 
     def register(self, entity):
         """Only enabled entities that completed local restore join startup."""
@@ -4475,6 +4485,8 @@ class PJMData:
     async def _bootstrap(self):
         # Build UTC bounds only after the gate opens. Manual polls during
         # the wait coalesce with the already scheduled first update.
+        if self.registered is not None:
+            await self.registered.wait()
         while self.waiting:
             await self.dispatcher.sleep(self.dispatcher.boot_until - self.dispatcher.clock())
         while self.initial and not self.closed and not self.dispatcher.closed:

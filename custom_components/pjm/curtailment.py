@@ -35,7 +35,6 @@ class CurtailmentBudget:
                 end = min(end, self.resume_until)
                 if now.astimezone(timezone.utc) >= self.resume_until:
                     self.resume_until = None
-                    self.active = False
             elapsed = max(0.0, (end -
                                 self.checkpoint.astimezone(timezone.utc)).total_seconds())
             self.seconds += elapsed
@@ -87,11 +86,18 @@ class CurtailmentBudget:
             remaining = 3600 - (checkpoint.minute * 60 + checkpoint.second
                                 + checkpoint.microsecond / 1e6)
             boundary = checkpoint.astimezone(timezone.utc) + timedelta(seconds=remaining)
-            self.resume_until = min(boundary, self.deadline(now, limit_seconds))
+            # Account the interval under the previous declaration's terms.
+            # A newly lowered cap only limits what may continue from now.
+            self.resume_until = boundary
             if data.get("resume_until"):
                 saved = datetime.fromisoformat(data["resume_until"])
                 if saved.tzinfo is None:
                     raise ValueError("Invalid protection deadline")
-                self.resume_until = min(self.resume_until, saved.astimezone(timezone.utc))
+                self.resume_until = min(boundary, saved.astimezone(timezone.utc))
+            else:
+                # Legacy snapshots have no separate deadline.
+                self.resume_until = self.deadline(now, limit_seconds)
         self.advance(now, bool(self.resume_until and now.astimezone(timezone.utc)
                                < self.resume_until), limit_seconds)
+        if self.active:
+            self.resume_until = self.deadline(now, limit_seconds)
