@@ -131,7 +131,7 @@ Saving during protection is blocked until the displayed recheck time. A stale ed
 | Choose sensors | Select the price, load, forecast and peak entities Home Assistant provides. Review affected entities before removing inputs used by automations. |
 | Day-ahead price updates | Choose five-minute compatibility polling or optimized morning polling. Real-time pricing keeps its five-minute schedule. |
 | Peak risk thresholds | Set the PJM system and utility zone load thresholds in MW. These affect `high_risk_day`. Optional experimental diagnostics only log comparisons. |
-| Peak signal timing and daily limit | Choose the strategy and daily minutes for `peak_hour_active` in each region. Saving preserves time already used. Your automations determine how devices respond. |
+| Peak signal sensitivity and maximum curtailment | Choose the strategy and daily minutes for `peak_hour_active` in each region. Saving preserves time already used. Your automations determine how devices respond. |
 | Utility zone and API key | Change your utility zone or keep, replace or remove the PJM key. A zone change may affect entity IDs. |
 
 **Example.** With a zone threshold of 20,000 MW and a fifth-highest recorded peak of 21,000 MW, the risk calculation uses 21,000 MW. A forecast of 20,580 MW reaches the 98% trigger. A high-risk day does not mean the active-hour signal stays on all day. Its timing and duration depend on the selected strategy and remaining minutes. The unused legacy accuracy value stays in existing entries and is hidden from the forms.

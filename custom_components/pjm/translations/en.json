@@ -132,7 +132,7 @@
           "sensors": "Choose sensors",
           "polling": "Day-ahead price updates",
           "prediction": "Peak risk thresholds",
-          "protection": "Peak signal timing and daily limit",
+          "protection": "Peak signal sensitivity and maximum curtailment",
           "connection": "Utility zone and API key"
         }
       },
@@ -182,7 +182,7 @@
         }
       },
       "protection": {
-        "title": "Peak signal timing and daily limit",
+        "title": "Peak signal sensitivity and maximum curtailment",
         "description": "Choose when peak_hour_active can turn on and how long it can stay on. Secure covers up to one clock hour, Intermediate up to two and Reliable up to three. The daily limit can shorten that window. Your automations decide what devices do.\n\nTime used and remaining by region\n\n{usage}",
         "data": {
           "cover_mode": "Peak window strategy",
