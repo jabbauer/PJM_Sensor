@@ -44,7 +44,7 @@ def retry_delay(value, wall):
 class _Read:
     def __init__(self, priority, now, valid):
         self.priority = priority
-        self.ready = now
+        self.queued = self.ready = now
         self.expires = now + 300
         self.valid = valid
         self.waiters = {}
@@ -63,12 +63,19 @@ class Dispatcher:
         wall=time.time,
         jitter=lambda: random.uniform(0.1, 3),
         later=None,
+        quiet_seconds=61,
+        sleep=asyncio.sleep,
     ):
         self.session = session
         self.clock = clock
         self.wall = wall
         self.jitter = jitter
         self.later = later
+        self.sleep = sleep
+        self.boot_until = clock() + quiet_seconds
+        self.attempts = self.shared = self.rejections = 0
+        self.queue_seconds = 0.0
+        self.last_area = None
         self.starts = deque()
         self.cooldown = 0
         self.pending = {}
@@ -105,6 +112,9 @@ class Dispatcher:
             job = None
         if job is None:
             job = self.pending[key] = _Read(priority, self.clock(), valid)
+        else:
+            self.shared += 1
+            job.priority = min(job.priority, priority)
         future = asyncio.get_running_loop().create_future()
         job.waiters[future] = owner
         self._wake()
@@ -159,7 +169,11 @@ class Dispatcher:
     def _floor(self, now):
         while self.starts and now >= self.starts[0] + 61:
             self.starts.popleft()
-        return max(self.cooldown, self.starts[0] + 61 if len(self.starts) >= 6 else 0)
+        return max(
+            self.boot_until,
+            self.cooldown,
+            self.starts[0] + 61 if len(self.starts) >= 6 else 0,
+        )
 
     def _pump(self):
         self.timer = None
@@ -182,7 +196,19 @@ class Dispatcher:
                     ready.append((key, job))
             wake = due if wake is None else min(wake, due)
         if ready:
-            key, job = min(ready, key=lambda pair: (pair[1].priority, pair[1].expires))
+
+            def order(pair):
+                key, job = pair
+                area = dict(key[1]).get("forecast_area")
+                # Equal operational deadlines rotate regional forecast reads.
+                return (
+                    job.priority,
+                    int(job.expires),
+                    bool(area and area == self.last_area),
+                    job.expires,
+                )
+
+            key, job = min(ready, key=order)
             job.task = asyncio.create_task(self._send(key, job), eager_start=False)
         elif wake is not None:
             later = self.later or asyncio.get_running_loop().call_later
@@ -217,6 +243,9 @@ class Dispatcher:
                 return
             self._wake()
             job.attempts += 1
+            self.last_area = dict(params).get("forecast_area", self.last_area)
+            self.attempts += 1
+            self.queue_seconds += now - job.queued
             self.starts.append(self.clock())
             async with self.session.get(
                 url,
@@ -226,6 +255,7 @@ class Dispatcher:
             ) as response:
                 status = response.status
                 if status == 429:
+                    self.rejections += 1
                     throttled = True
                     delay = retry_delay(
                         getattr(response, "headers", {}).get("Retry-After"), self.wall
@@ -260,9 +290,16 @@ class Dispatcher:
         finally:
             if retry and job.attempts < 3:
                 job.task = None
-                job.ready = self.clock()
+                job.queued = job.ready = self.clock()
                 if not throttled:
                     job.ready += 5 * 2 ** (job.attempts - 1) + self.jitter()
             else:
                 self._finish(key, job, result if self.clock() < job.expires else None)
             self._wake()
+            _LOGGER.debug(
+                "PJM dispatch totals: queue_seconds=%.3f shared=%d attempts=%d http_429=%d",
+                self.queue_seconds,
+                self.shared,
+                self.attempts,
+                self.rejections,
+            )

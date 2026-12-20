@@ -20,6 +20,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Real HA imports and configuration schemas
         run: python tests/ha_smoke.py
+      - name: Offline startup with a blocked provider
+        run: python tests/ha_startup.py
       - name: Syntax
         run: python -m compileall -q custom_components/pjm
   hassfest:

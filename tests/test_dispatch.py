@@ -60,6 +60,7 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             wall=lambda: self.wall,
             jitter=lambda: 1,
             later=self.later,
+            quiet_seconds=0,
         )
         self.a = self.ns.PJMData(self.d, "a")
         self.b = self.ns.PJMData(self.d, "a")
@@ -102,6 +103,117 @@ class Tests(unittest.IsolatedAsyncioTestCase):
 
     def read(self, i, owner=None, priority=0):
         return asyncio.create_task((owner or self.a)._read("feed", {"i": i}, priority))
+
+    def reboot(self):
+        self.d.shutdown()
+        self.d = transport.Dispatcher(self, clock=lambda: self.now, later=self.later)
+        self.a = self.ns.PJMData(self.d, "a")
+        self.b = self.ns.PJMData(self.d, "a")
+
+    async def test_restart_then_second_reboot_and_reload(self):
+        await asyncio.gather(*(self.read(i) for i in range(6)))
+        await self.advance(10)
+        self.reboot()
+        old = self.read(9)
+        await self.advance(40)
+        self.reboot()
+        self.a._subscription_key = None
+        self.responses = [Response({"subscriptionKey": "a"})]
+        work = [self.read(i) for i in range(6)]
+        await self.advance(60.999)
+        self.assertTrue(old.cancelled())
+        self.assertEqual(self.trace, [0] * 6)
+        await self.advance(0.001)
+        self.assertEqual(self.trace, [0] * 6 + [111] * 6)
+        self.assertEqual(self.params[6], {})
+        self.d.unload(self.a)
+        self.a = self.ns.PJMData(self.d, "a")
+        replacement = self.read(9)
+        await self.advance(61)
+        await asyncio.gather(*work, return_exceptions=True)
+        self.assertEqual(await replacement, [])
+        self.assertEqual(self.trace[-1], 172)
+        self.assertEqual(self.d.attempts, 7)
+
+    async def test_longer_cooldown_and_wall_adjustment(self):
+        self.reboot()
+        self.d.cooldown = 180
+        work = self.read(1)
+        await self.advance(61)
+        self.wall -= 300
+        await self.advance(118)
+        self.assertFalse(self.trace)
+        await self.advance(1)
+        self.assertEqual(await work, [])
+        self.assertEqual(self.trace, [180])
+        self.assertEqual(self.d.queue_seconds, 180)
+        self.assertEqual(self.d.rejections, 0)
+
+    async def test_first_regular_poll_and_optional_load_sensors(self):
+        self.reboot()
+        entities = [
+            self.ns.PJMSensor(self.a, kind, zone, None)
+            for kind, zone in (
+                ("instantaneous_zone_load", "COMED"),
+                ("instantaneous_total_load", "PJM RTO"),
+            )
+        ]
+        for entity in entities:
+            self.assertIsNone(entity.extra_state_attributes["observed_rate_of_change"])
+            self.assertFalse(entity.available)
+            await entity.async_update()
+        for target in (61, 300):
+            Clock.value += timedelta(seconds=target - self.now)
+            await self.advance(target - self.now)
+            self.responses = [
+                Response(
+                    {
+                        "items": [
+                            {
+                                "area": zone,
+                                "instantaneous_load": value,
+                                "datetime_beginning_utc": Clock.utcnow().isoformat(),
+                            }
+                            for zone, value in (("COMED", 200), ("PJM RTO", 500))
+                        ]
+                    }
+                )
+            ]
+            await asyncio.gather(*(entity.async_update() for entity in entities))
+            for entity in entities:
+                await entity.async_update()
+            self.assertEqual([e.native_value for e in entities], [200, 500])
+        self.assertEqual(self.trace, [61, 300])
+        self.assertEqual([len(e._load_history) for e in entities], [2, 2])
+
+    async def test_midnight_rebuild_after_page_wait(self):
+        self.reboot()
+        Clock.value = Clock.value.replace(hour=23, minute=59)
+        await self.advance(61)
+        sensor = self.ns.PJMSensor(self.a, "da_hrl_lmp", "COMED", None)
+        self.d.cooldown = 90
+        work = asyncio.create_task(sensor.async_update())
+        await self.settle()
+        Clock.value += timedelta(minutes=1)
+        await self.advance(29)
+        await work
+        self.assertEqual(self.trace, [90])
+        self.assertTrue(
+            self.params[0]["datetime_beginning_utc"][0].startswith("07/02/2026 05:00")
+        )
+        self.assertIsNone(sensor.native_value)
+        self.assertFalse(sensor.available)
+
+    async def test_seven_reads_two_entries(self):
+        self.reboot()
+        before = [self.read(1), self.read(1, self.b)]
+        work = before + [self.read(n) for n in range(2, 8)]
+        await self.advance(61)
+        self.assertEqual(self.trace, [61] * 6)
+        self.assertEqual(self.d.shared, 1)
+        await self.advance(61)
+        await asyncio.gather(*work)
+        self.assertEqual(self.trace, [61] * 6 + [122])
 
     async def test_rolling_reload_priority_and_scopes(self):
         work = [self.read(i) for i in range(6)]

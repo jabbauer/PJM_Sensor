@@ -4,13 +4,17 @@
 
 This release targets **Home Assistant 2026.10 or later**. It uses an HA-managed HTTP session shared by PJM entries and HA's validation engine. NumPy is pinned to the version in the HA 2026.10 dependency constraints. Earlier HA releases are not declared supported by this package.
 
-## Shared request budget (Stage 5A, development branch only)
+## Startup and shared request budget (Stages 5A–5B, development branch only)
 
 Every PJM entry in one Home Assistant process shares six starts per rolling 61 seconds, including the one-second guard. Key retrieval, each page and each retry consume one start. Identical concurrent requests share a send. Matching load and forecast consumers can also reuse successful readings during the same five-minute UTC cycle. A regional load reading requires its own source timestamp. Repeated timestamps cannot add another load history sample.
 
 An HTTP 429 pauses all entries according to Retry-After, or 60 then 120 seconds plus jitter when absent. Timeouts, connection failures and server errors have bounded retries. Each operation gets at most three attempts per page. A local queue wait does not imply a provider rejection. Entries keep their polling schedules. No settings or entity migrations are needed.
 
-Reloading an entry cancels its outstanding reads and keeps the shared limit. Restarting Core still loses this in-memory budget. The initial quiet period and nonblocking registration are planned for Stage 5B. Other processes and external API clients remain outside this limit.
+Home Assistant registers the sensors and restores stored peaks and curtailment usage locally. The first PJM setup in each Core process starts a **61-second quiet period**. Manual refreshes during that interval join the scheduled initial update. Reloading a configuration entry cancels its outstanding work and retains the existing deadline, recent sends and cooldown. A second Core restart starts a new quiet period. External clients remain outside this limit.
+
+With a configured key, all eight standard feeds selected and immediate responses, the first six requests can start at second 61. These cover shared load, real-time pricing, two short forecasts, current-day pricing and one daily forecast. The remaining daily forecast can start at second 122. Key retrieval, pagination, provider cooldown or outages can extend these times. Debug logs count queue seconds, shared reads, attempts and provider rejections separately.
+
+Until the first reading, expect unavailable values. A restored declaration can show its flags with an unknown MW reading. An active checkpoint can continue only until the earliest of its original deadline, remaining budget or next local hour. A stored risk flag alone cannot activate protection. Elapsed active time counts against the daily allowance. For automations, distinguish unavailable or unknown state from a zero price or an all-clear signal.
 
 ## Annual peak archive
 
@@ -66,7 +70,7 @@ The following grouped menu is **planned and unavailable in 2.3.1**. Existing set
 
 The `max_daily_curtailment_minutes` option defaults to **120** and accepts 1–180 minutes. The effective cap is the smaller of that setting and the mode's 60/120/180-minute limit. Reliable can therefore use three hours only if you explicitly raise the daily setting. All active intervals, including lock reactivations, share the same elapsed-time allowance. The cap is per prediction entity, not a combined household or physical-device budget.
 
-Usage and first-arm information are checkpointed to HA storage and carried through reloads. After an interrupted active checkpoint, downtime is conservatively charged before a fresh decision is allowed. Corrupt/unreadable budget storage disables the signal for the remainder of that local day. Accounting resets at local midnight. HA must be running for timers to execute; your device automations remain responsible for device behavior during outages.
+Usage and first-arm information are checkpointed to HA storage and carried through reloads. After an interrupted active checkpoint, downtime is charged up to the protection deadline. Corrupt/unreadable budget storage disables the signal for the remainder of that local day. Accounting resets at local midnight. HA must be running for timers to execute; your device automations remain responsible for device behavior during outages.
 
 Secure remains the setup and migration default. Intermediate is the preferred candidate for the two-hour objective based on our reconstructed-input simulations, not a guarantee of five-event capture. The 2.3.0 replay covered five of five observed proxy peak hours with aligned polling, but only three complete hours with a two-minute poll shift. Do not present those results as official settlement accuracy or measured 2.3.1 production performance.
 
@@ -97,7 +101,7 @@ The new-day curve is fetched once complete, and incomplete curves are retried on
 
 **ComEd transmission.** [PJM tariff Attachment M-2, Part I, §§2–4](https://www.pjm.com/pjmfiles/directory/etariff/MasterTariffs/23TariffSections/18111.pdf) uses ComEd's own five summer peak hours on distinct days for network service. The ComEd row at PJM's regional peaks answers a different question. The customer contribution (NSPLC) uses loss-adjusted demand and system scaling. [ComEd Hourly Pricing, Rate BESH, Sheet 37.1](https://www.comed.com/cdn/assets/v3/assets/blt3ebb3fed6084be2a/blt86ebee5fe6ed02f8/6aa02102cad5be96d2a2b30d/2026_Ratebook.pdf?branch=prod_alias#page=64) applies a monthly kW charge beginning January 2027. A negative household reading alone does not establish a retail credit.
 
-**Market timing and polling.** [PJM Manual 11, §2.3.1, Bidding & Operations Time Line](https://www.pjm.com/-/media/DotCom/documents/manuals/m11.ashx) describes the day-ahead market schedule. The 1:30 PM Eastern posting target does not guarantee every Data Miner row is available then. [Data Miner access rules](https://www.pjm.com/markets-and-operations/etools/data-miner-2) limit non-members to six connections per minute. The planned 61-second startup wait is an integration safeguard against a second burst after a reboot. PJM does not prescribe that delay.
+**Market timing and polling.** [PJM Manual 11, §2.3.1, Bidding & Operations Time Line](https://www.pjm.com/-/media/DotCom/documents/manuals/m11.ashx) describes the day-ahead market schedule. The 1:30 PM Eastern posting target does not guarantee every Data Miner row is available then. [Data Miner access rules](https://www.pjm.com/markets-and-operations/etools/data-miner-2) limit non-members to six connections per minute. The development branch’s 61-second startup wait is an integration safeguard against a second burst after a reboot. PJM does not prescribe that delay.
 
 **Planned forecasting.** A separate experimental RTO ranking will apply Manual 19 eligibility in Shadow. Existing automations will continue to use the live list and flags. This ranking is outside the archive change.
 
@@ -107,10 +111,12 @@ The new-day curve is fetched once complete, and incomplete curves are retried on
 
 ## Development and validation
 
-Run offline regression checks with Python and NumPy installed:
+Run offline regression checks in the supported Home Assistant environment.
 
 ```sh
 python -m unittest discover -s tests -v
+python tests/ha_smoke.py
+python tests/ha_startup.py
 python -m compileall -q custom_components/pjm
 ```
 

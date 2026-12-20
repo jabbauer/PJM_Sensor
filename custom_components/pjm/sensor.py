@@ -31,7 +31,6 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import async_track_point_in_utc_time
-from homeassistant.util import Throttle
 from homeassistant.util import dt as dt_util
 
 from .dispatch import DATA_KEY
@@ -211,10 +210,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
 
     zone = entry.data["zone"]
     selected_sensors = entry.data["sensors"]
-    pjm_data = PJMData(hass.data[DATA_KEY], entry.data.get(CONF_API_KEY))
+    def start_task(coro):
+        return entry.async_create_background_task(
+            hass, coro, "PJM initial refresh", eager_start=False
+        )
+
+    pjm_data = PJMData(hass.data[DATA_KEY], entry.data.get(CONF_API_KEY), start_task)
 
     @callback
     def unload_client():
+        if pjm_data.bootstrap is not None:
+            pjm_data.bootstrap.cancel()
         pjm_data.dispatcher.unload(pjm_data)
 
     entry.async_on_unload(unload_client)
@@ -268,7 +274,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
             getattr(entity, "unique_id", None),
         )
 
-    async_add_entities(dev, True)
+    async_add_entities(dev, False)
 
 class PJMSensor(SensorEntity):
     """Implementation of a standard PJM sensor."""
@@ -281,6 +287,8 @@ class PJMSensor(SensorEntity):
         self._attr_unique_id = f"pjm_{sensor_type}_{identifier}"
         self._state = None
         self._forecast_data = None
+        self._forecast_roc = self._observed_roc = None
+        self._next_poll = None
 
         if name:
             self._attr_name = name
@@ -389,22 +397,42 @@ class PJMSensor(SensorEntity):
                 attr["pnode_name"] = self._da_hrl_pnode_name
         return attr
 
+    @property
+    def available(self):
+        return self._state is not None
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        self._pjm_data.register(self)
+
     async def async_update(self):
+        if self._pjm_data.waiting:
+            return
         try:
             if self._type in (CONF_INSTANTANEOUS_ZONE_LOAD, CONF_INSTANTANEOUS_TOTAL_LOAD):
-                await self.update_load()
+                refresh = self.update_load
             elif self._type == CONF_ZONAL_LMP:
-                await self.update_lmp()
+                refresh = self.update_lmp
             elif self._type == CONF_DA_HRL_LMP:
-                await self.update_da_hrl_lmp()
+                refresh = self.update_da_hrl_lmp
             elif self._type in (CONF_TOTAL_SHORT_FORECAST, CONF_ZONE_SHORT_FORECAST):
-                await self.update_short_forecast()
+                refresh = self.update_short_forecast
             else:
-                await self.update_forecast()
+                refresh = self.update_forecast
+            if self._type != CONF_DA_HRL_LMP:
+                now = self._pjm_data.dispatcher.clock()
+                if self._next_poll is not None and now < self._next_poll:
+                    return
+                period = (MIN_TIME_BETWEEN_UPDATES_FORECAST if refresh == self.update_forecast
+                          else MIN_TIME_BETWEEN_UPDATES_INSTANTANEOUS)
+                self._next_poll = self._pjm_data.next_poll(period.total_seconds())
+            day = dt_util.now().date()
+            await refresh()
+            if dt_util.now().date() != day:
+                await refresh()
         except Exception as err:
             _LOGGER.error("Update failed: %s", err)
 
-    @Throttle(MIN_TIME_BETWEEN_UPDATES_INSTANTANEOUS)
     async def update_load(self):
         load = await self._pjm_data.async_update_instantaneous(self._identifier)
         if load is None:
@@ -424,7 +452,6 @@ class PJMSensor(SensorEntity):
         # 3) Compute derivative over this 1-hour window
         self._observed_roc = self._compute_instantaneous_roc()
 
-    @Throttle(MIN_TIME_BETWEEN_UPDATES_FORECAST)
     async def update_forecast(self):
         forecast_data = await self._pjm_data.async_update_forecast(self._identifier)
         if forecast_data is not None:
@@ -434,7 +461,6 @@ class PJMSensor(SensorEntity):
             self._forecast_hour_ending = max_forecast["forecast_hour_ending"]
 
 
-    @Throttle(MIN_TIME_BETWEEN_UPDATES_INSTANTANEOUS)
     async def update_short_forecast(self):
         forecast_data = await self._pjm_data.async_update_short_forecast(self._identifier)
         if forecast_data and len(forecast_data) > 1:
@@ -450,7 +476,6 @@ class PJMSensor(SensorEntity):
             #self._forecast_data = None
             self._forecast_roc = 0
 
-    @Throttle(MIN_TIME_BETWEEN_UPDATES_INSTANTANEOUS)
     async def update_lmp(self):
         lmp = await self._pjm_data.async_update_lmp(self._identifier)
         if lmp is not None:
@@ -635,6 +660,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         # Rolling load history (timestamp, load) for derivative calculations (~1-2 hours)
         self._load_history = deque(maxlen=36)
         self._last_load_update = None
+        self._next_load_poll = None
         
         # Forecast update trackers
         self._last_daily_forecast_attempt = None
@@ -831,6 +857,11 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         return self._state
 
     @property
+    def available(self):
+        # An already active declaration must remain visible without inventing MW.
+        return self._state is not None or self._peak_hour_active or self._high_risk_day
+
+    @property
     def _daily_limit_seconds(self):
         # Every lock and reactivation shares this cap; modes cannot bypass it.
         return min(self._max_daily_minutes,
@@ -845,8 +876,10 @@ class CoincidentPeakPredictionSensor(SensorEntity):
             now = dt_util.as_local(dt_util.now())
             try:
                 data = await self._budget_store.async_load()
-                self._budget.restore(data, now, self._daily_limit_seconds)
+                self._budget.restore(data, now, self._daily_limit_seconds, resume=True)
+                self._peak_hour_active = self._budget.active
                 if data and data.get("day") == now.date().isoformat():
+                    self._high_risk_day = data.get("high_risk_day") is True
                     self._cover5cp_armed_any = bool(data.get("armed"))
                     self._cover5cp_first_arm_h = data.get("first_arm_h")
             except Exception:
@@ -860,7 +893,10 @@ class CoincidentPeakPredictionSensor(SensorEntity):
             return
         async with self._budget_lock:
             data = self._budget.snapshot()
-            data.update(armed=self._cover5cp_armed_any, first_arm_h=self._cover5cp_first_arm_h)
+            until = self._budget.deadline(dt_util.now(), self._daily_limit_seconds)
+            data.update(armed=self._cover5cp_armed_any, first_arm_h=self._cover5cp_first_arm_h,
+                        high_risk_day=self._high_risk_day,
+                        resume_until=until.isoformat() if until else None)
             await self._budget_store.async_save(data)
 
     async def async_added_to_hass(self):
@@ -869,13 +905,18 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         await self._async_load_budget()
         self._timers_enabled = True
         self._schedule_dispatch_timers(dt_util.now())
+        if self._pjm_data is not None:
+            self._pjm_data.register(self)
 
     async def async_will_remove_from_hass(self):
         self._timers_enabled = False
         self._cancel_dispatch_timers()
-        self._budget.advance(dt_util.as_local(dt_util.now()), False, self._daily_limit_seconds)
-        self._peak_hour_active = False
+        # Preserve the last confirmed active checkpoint for a reload. Never
+        # move a declaration into a later hour merely because unload ran late.
+        if not self._budget.active or not self._peak_hour_active:
+            self._budget.advance(dt_util.as_local(dt_util.now()), False, self._daily_limit_seconds)
         await self._async_save_budget()
+        self._peak_hour_active = False
         async with self._peaks_lock:
             self._peaks_closed = True
             if self._pending_peaks or self._archive_dirty:
@@ -899,7 +940,7 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         self._boundary_cancel = async_track_point_in_utc_time(
             self.hass, self._async_dispatch_boundary, boundary)
         deadline = self._budget.deadline(now, self._daily_limit_seconds)
-        if deadline is not None:
+        if deadline is not None and deadline != boundary:
             self._budget_cancel = async_track_point_in_utc_time(
                 self.hass, self._async_budget_expired, deadline)
 
@@ -909,7 +950,10 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         now = dt_util.now()  # Actual callback time: never backdate a late callback.
         await self._maintain_peaks(now)
         self._refresh_decision_hour(now)
-        self._evaluate_5cp_risk()
+        if self._current_prediction_date != dt_util.as_local(now).date():
+            self._high_risk_day = False
+        elif self._last_load_update is not None:
+            self._evaluate_5cp_risk()
         self._check_peak_hour_active(now)
         self.async_write_ha_state()
         await self._async_save_budget()
@@ -1056,11 +1100,15 @@ class CoincidentPeakPredictionSensor(SensorEntity):
           5. Evaluate high-risk day and peak hour active status.
           6. After the predicted peak time, record forecast error and update adaptive biases.
 
-        Outer try/except: never raise into HA entity add (update_before_add=True).
-        An uncaught error there leaves the entity as "no longer provided".
+        Log unexpected failures during the background bootstrap and later polls.
         """
         try:
+            if self._pjm_data is not None and self._pjm_data.waiting:
+                return
+            day = dt_util.now().date()
             await self._async_update_inner()
+            if dt_util.now().date() != day:
+                await self._async_update_inner()
             await self._async_save_budget()
         except Exception as err:
             _LOGGER.exception(
@@ -1095,6 +1143,8 @@ class CoincidentPeakPredictionSensor(SensorEntity):
             self._daily_peak_occurred = False
             self._predicted_peak = None
             self._predicted_peak_time = None
+            self._last_load_update = None
+            self._next_load_poll = None
             self._last_daily_forecast_attempt = None
             self._last_short_forecast_update = None
             self._last_short_forecast_attempt = None
@@ -1168,10 +1218,16 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         # swallows them, leaving native_value permanently "unknown".
         if (
             self._last_load_update is None
+            or (self._next_load_poll is not None and
+                self._pjm_data.dispatcher.clock() >= self._next_load_poll)
             or (now - self._last_load_update) >= timedelta(minutes=5)
         ):
+            next_poll = self._pjm_data.next_poll(300)
             success = await self._update_instantaneous_load()
+            if dt_util.now().date() != current_date:
+                return
             if success:
+                self._next_load_poll = next_poll
                 now = dt_util.now()
                 self._last_load_update = now
                 # 2. Compute observed ROC and acceleration from load history.
@@ -1190,6 +1246,8 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         # 3. Refine predictions if the daily peak has not occurred and not ops-locked.
         if not self._prediction_time_locked and not self._daily_peak_occurred:
             await self._maybe_update_forecasts(now)
+            if dt_util.now().date() != current_date:
+                return
 
             # 4. Run Kinematics when within ~3.5 hours (incl. slightly past pred if still rising)
             if not self._daily_peak_occurred and not self._prediction_time_locked:
@@ -1257,7 +1315,10 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         # 4. Evaluate high-risk day and peak hour active status.
         now = dt_util.now()  # Forecast/network waits must not backdate decisions.
         self._refresh_decision_hour(now)
-        self._evaluate_5cp_risk()
+        if self._current_prediction_date != dt_util.as_local(now).date():
+            self._high_risk_day = False
+        elif self._last_load_update is not None:
+            self._evaluate_5cp_risk()
         self._check_peak_hour_active(now)
 
         # 4a3. Shadow belief layer (interval update + optional JSONL; never arms)
@@ -2743,7 +2804,9 @@ class CoincidentPeakPredictionSensor(SensorEntity):
         fresh = (self._last_load_update is not None and
                  timedelta(0) <= now - self._last_load_update < timedelta(minutes=10))
         same_day = dt_util.as_local(now).date() == self._current_prediction_date
-        if self._budget_loaded and fresh and same_day:
+        if self._budget.resume_until and dt_util.as_utc(now) < self._budget.resume_until:
+            self._peak_hour_active = True
+        elif self._budget_loaded and fresh and same_day:
             self._compute_peak_hour_active(now)
         else:
             self._peak_hour_active = False
@@ -4384,11 +4447,39 @@ class CoincidentPeakPredictionSensor(SensorEntity):
 class PJMData:
     """One entry generation. Transport state survives entry reloads."""
 
-    def __init__(self, dispatcher, api_key):
+    def __init__(self, dispatcher, api_key, start_task=None):
+        self.start_task = start_task
         self.dispatcher = dispatcher
         self.closed = False
         self._subscription_key = api_key
         self.observed = {}
+        self.bootstrap = None
+        self.initial = []
+        self.origin = dispatcher.clock() if dispatcher else 0
+
+    def next_poll(self, seconds):
+        """Keep the first regular poll aligned with registration, not response time."""
+        elapsed = self.dispatcher.clock() - self.origin
+        return self.origin + (elapsed // seconds + 1) * seconds
+
+    @property
+    def waiting(self):
+        return self.dispatcher.clock() < self.dispatcher.boot_until
+
+    def register(self, entity):
+        """Only enabled entities that completed local restore join startup."""
+        self.initial.append(entity)
+        if self.bootstrap is None or self.bootstrap.done():
+            self.bootstrap = self.start_task(self._bootstrap())
+
+    async def _bootstrap(self):
+        # Build UTC bounds only after the gate opens. Manual polls during
+        # the wait coalesce with the already scheduled first update.
+        while self.waiting:
+            await self.dispatcher.sleep(self.dispatcher.boot_until - self.dispatcher.clock())
+        while self.initial and not self.closed and not self.dispatcher.closed:
+            group, self.initial = self.initial, []
+            await asyncio.gather(*(entity.async_update_ha_state(True) for entity in group))
 
     def _cycle(self):
         if self.closed or self.dispatcher.closed:
@@ -4406,7 +4497,7 @@ class PJMData:
 
         if not self._subscription_key:
             data = await self.dispatcher.get(
-                self, RESOURCE_SUBSCRIPTION_KEY, {}, None, 0, cycle, valid
+                self, RESOURCE_SUBSCRIPTION_KEY, {}, None, -3, cycle, valid
             )
             key = (data or {}).get("subscriptionKey")
             if not isinstance(key, str) or not key.strip():
@@ -4439,7 +4530,7 @@ class PJMData:
             if end_time_utc.timestamp() - stamp <= 600:
                 self.observed[zone] = stamp
                 return value
-        rows = await self._read(RESOURCE_INSTANTANEOUS, params, 0)
+        rows = await self._read(RESOURCE_INSTANTANEOUS, params, -2)
         cache = self.dispatcher.cache_for(cycle, self._subscription_key)
         latest = {}
         oldest = dt_util.utcnow() - timedelta(minutes=10)
@@ -4529,7 +4620,7 @@ class PJMData:
             'pnode_id': pnode_id,
         }
 
-        rows = await self._read(RESOURCE_LMP, params, 0, price_hour=start_time_utc)
+        rows = await self._read(RESOURCE_LMP, params, -1, price_hour=start_time_utc)
         try:
             values = [float(item["total_lmp_rt"]) for item in rows or []
                       if item["pnode_id"] == pnode_id]

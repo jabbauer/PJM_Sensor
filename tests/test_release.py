@@ -218,7 +218,7 @@ class NetworkTests(unittest.TestCase):
         def later(delay,run):
             now[0]+=delay
             return asyncio.get_running_loop().call_soon(run)
-        dispatcher=module('dispatch').Dispatcher(session,clock=lambda:now[0],later=later,jitter=lambda:1)
+        dispatcher=module('dispatch').Dispatcher(session,clock=lambda:now[0],later=later,jitter=lambda:1,quiet_seconds=0)
         return ns.PJMData(dispatcher,'synthetic')
 
     def test_redirect_timeout_and_response_cleanup(self):
