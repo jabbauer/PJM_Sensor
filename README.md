@@ -1,6 +1,6 @@
 # PJM Sensor
 
-**Version 2.4.0b1 (local preview)** — PJM grid load, load forecasts, coincident-peak predictions, and zonal electricity prices for Home Assistant.
+**Version 2.4.0** — PJM grid load, load forecasts, coincident-peak predictions, and zonal electricity prices for Home Assistant.
 
 This release targets **Home Assistant 2026.10 or later**. It uses an HA-managed HTTP session shared by PJM entries and HA's validation engine. NumPy is pinned to the version in the HA 2026.10 dependency constraints. Earlier HA releases are not declared supported by this package.
 
@@ -28,7 +28,7 @@ Before configuring automated access with your own key, obtain a PJM Tools accoun
 
 PJM allows **at most six data connections per minute** for non-members. Account for scripts, other Home Assistant installations and any other clients sharing your access. This integration shares a local budget of six request starts per rolling 61 seconds across its entries. Each page and retry uses a slot. The integration cannot coordinate with external clients. If you receive HTTP 429, let the automatic retry timer expire and check other clients before requesting another refresh.
 
-## Startup and shared request budget (Stages 5A–5B, development branch only)
+## Startup and shared request budget
 
 Every PJM entry in one Home Assistant process shares six starts per rolling 61 seconds, including the one-second guard. Key retrieval, each page and each retry consume one start. Identical concurrent requests share a send. Matching load and forecast consumers can also reuse successful readings during the same five-minute UTC cycle. A regional load reading requires its own source timestamp. Repeated timestamps cannot add another load history sample.
 
@@ -42,7 +42,7 @@ Until the first reading, expect unavailable values. A restored declaration can s
 
 ## Annual peak archive
 
-Back up your Home Assistant configuration **before the first January update** if you want to retain the current board across an upgrade. Version 2.3.1 clears prior-year entries at rollover. This development branch snapshots the available records on first load and updates a private local archive as peaks are recorded. No sensor selection or extra API key is required.
+Back up your Home Assistant configuration **before the first January update** if you want to retain the current board across an upgrade. Version 2.3.1 clears prior-year entries at rollover. Version 2.4.0 snapshots the available records on first load and updates a private local archive as peaks are recorded. No sensor selection or extra API key is required.
 
 Each prediction entity retains up to five tracked peaks per calendar year indefinitely. The current year is provisional. The live `top_five_peaks` list still starts fresh on January 1 in Home Assistant's time zone. Archived records never set the live threshold or spend curtailment minutes. The archive cannot restore already erased years or certify that a full summer was observed.
 
@@ -60,14 +60,14 @@ If upgrading from an old manual install, back up your configuration and remove t
 
 ## Upgrading from v2.3.1
 
-**Keep the existing PJM Sensor entry.** The 2.4 preview uses the same integration domain, schema and sensor identifiers. You do not need to add the integration again, re-enter your key or rebuild automations.
+**Keep the existing PJM Sensor entry.** Version 2.4.0 uses the same integration domain, schema and sensor identifiers. You do not need to add the integration again, re-enter your key or rebuild automations.
 
 1. On Home Assistant 2026.10 or later, take a backup including `.storage`. Note your entity IDs, current five peaks and daily curtailment limit. Choose a time outside active peak protection. Upgrade before January rollover to capture the previous board.
-2. Once published, use **Update** in HACS. For a manual preview, replace only the complete `custom_components/pjm` code folder with the folder from the package. Keep your configuration and storage files intact.
+2. Use **Update** in HACS. For a manual update, replace only the complete `custom_components/pjm` code folder with the folder from the package. Keep your configuration and storage files intact.
 3. Restart Core once. PJM requests wait **61 seconds** after startup. With all feeds enabled, some requests may wait until second 122 or longer. Check that automations handle `unknown` and `unavailable` explicitly while readings return.
 4. Verify the original entity IDs, disabled sensors, zone, protection settings and tracked peaks. Existing entries start with compatibility polling. Optimized polling and dashboard cards are optional. Today's `hourly_prices` stays on the same sensor, with tomorrow's data exposed separately when published.
 
-**Rollback.** Remove any new PJM cards from your dashboards, choose **Redownload** in HACS and select v2.3.1, or replace the complete code folder with the v2.3.1 copy. Restart Core and verify your settings. Shared settings edited in this preview remain readable by v2.3.1. It ignores the new polling option and archive and still clears the live board in January. Keep the backup for recovery.
+**Rollback.** Remove any new PJM cards from your dashboards, choose **Redownload** in HACS and select v2.3.1, or replace the complete code folder with the v2.3.1 copy. Restart Core and verify your settings. Shared settings edited in 2.4.0 remain readable by v2.3.1. It ignores the new polling option and archive and still clears the live board in January. Keep the backup for recovery.
 
 ## Optional dashboard cards
 
@@ -131,7 +131,7 @@ cards:
 
 In Home Assistant, open **Settings → Devices & services → PJM Sensor → Configure**. Version 2.3.1 uses one form. Review the selected sensors and zone before saving. A change reloads the PJM entry automatically and may briefly interrupt its entities. You do not need to restart Home Assistant Core to edit settings. Installing new integration code is a separate step.
 
-### Development branch menu
+### Configuration menu
 
 Configure opens the menu below. Reconfigure goes directly to **Utility zone and API key**. A blank replacement keeps the stored key. If removing the key would leave more than three sensors, or the new zone does not support day-ahead prices, the same flow opens **Choose sensors**. Review both changes before saving. Cancel to discard the entire change.
 
@@ -153,7 +153,7 @@ Compatibility is the default. The utility zone selects the pricing node. Home As
 
 To request a correction or react to a confirmed publication, call the **PJM Sensor refresh day-ahead prices** action (`pjm.refresh_day_ahead`) on the price entity. It uses the same startup gate and request budget. No separate feed is required. On an ideal aligned day this reduces 132 morning probes to 22. An early release can appear up to 25 minutes later plus scheduler and provider delays. These are scheduling estimates.
 
-PJM-only installations need no other integration. When paired, install HVAC Manager with version 1 polling recognition first. An unrecognized consumer retains compatibility behavior. Select compatibility before reverting the consumer. Commission over seven complete delivery days before release.
+PJM-only installations need no other integration. When paired, install HVAC Manager with version 1 polling recognition first. An unrecognized consumer retains compatibility behavior. Select compatibility before reverting the consumer. When enabling optimized polling, check for missing prices over seven complete delivery days.
 
 ## Sensors
 
@@ -188,7 +188,7 @@ Secure remains the setup and migration default. Intermediate is the preferred ca
 - `curtailment_minutes_used` is usage accounted at the most recent decision; `max_daily_curtailment_minutes` is the effective cap.
 - `predicted_peak`, `observed_peak`, `observed_peak_time`, `top_five_peaks`, forecast derivatives and learning diagnostics remain available.
 - The five-peak history remains visible through December and resets on **January 1 in the Home Assistant time zone**. If HA is offline then, it catches up on the first update after restart. The reset marker is saved so reloading does not clear the current year's board again.
-- `integration_version` is `2.4.0b1`. Compatible learned-bias data retain their existing internal schema tag.
+- `integration_version` is `2.4.0`. Compatible learned-bias data retain their existing internal schema tag.
 
 ## Day-ahead hourly prices
 
@@ -217,7 +217,7 @@ On a normal Central day the next Eastern market publication covers today's last 
 
 **ComEd transmission.** [PJM tariff Attachment M-2, Part I, §§2–4](https://www.pjm.com/pjmfiles/directory/etariff/MasterTariffs/23TariffSections/18111.pdf) uses ComEd's own five summer peak hours on distinct days for network service. The ComEd row at PJM's regional peaks answers a different question. The customer contribution (NSPLC) uses loss-adjusted demand and system scaling. [ComEd Hourly Pricing, Rate BESH, Sheet 37.1](https://www.comed.com/cdn/assets/v3/assets/blt3ebb3fed6084be2a/blt86ebee5fe6ed02f8/6aa02102cad5be96d2a2b30d/2026_Ratebook.pdf?branch=prod_alias#page=64) applies a monthly kW charge beginning January 2027. A negative household reading alone does not establish a retail credit.
 
-**Market timing and polling.** [PJM Manual 11, §2.3.1, Bidding & Operations Time Line](https://www.pjm.com/-/media/DotCom/documents/manuals/m11.ashx) describes the day-ahead market schedule. The 1:30 PM Eastern posting target does not guarantee every Data Miner row is available then. [Data Miner access rules](https://www.pjm.com/markets-and-operations/etools/data-miner-2.aspx) limit non-members to six connections per minute. The development branch’s 61-second startup wait is an integration safeguard against a second burst after a reboot. PJM does not prescribe that delay.
+**Market timing and polling.** [PJM Manual 11, §2.3.1, Bidding & Operations Time Line](https://www.pjm.com/-/media/DotCom/documents/manuals/m11.ashx) describes the day-ahead market schedule. The 1:30 PM Eastern posting target does not guarantee every Data Miner row is available then. [Data Miner access rules](https://www.pjm.com/markets-and-operations/etools/data-miner-2.aspx) limit non-members to six connections per minute. The integration’s 61-second startup wait is an integration safeguard against a second burst after a reboot. PJM does not prescribe that delay.
 
 **Planned forecasting.** A separate experimental RTO ranking will apply Manual 19 eligibility in Shadow. Existing automations will continue to use the live list and flags. This ranking is outside the archive change.
 

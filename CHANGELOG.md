@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.4.0
 
 - Upgrade in place from v2.3.1. Preserve zero MW thresholds and legacy accuracy values during edits. Save shared settings where v2.3.1 can read them on rollback. See the [upgrade and rollback instructions](README.md#upgrading-from-v231).
 - Share a request budget across PJM entries and delay initial polling by 61 seconds after Core startup. Automations may see unavailable readings during startup.
