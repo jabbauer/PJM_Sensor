@@ -58,6 +58,17 @@ Open **Settings → Devices & services → Add integration → PJM Sensor**. Cho
 
 If upgrading from an old manual install, back up your configuration and remove the obsolete `custom_components/PJM_sensor` code directory after installing the canonical `pjm` directory. Do not delete the integration's configuration entry or `.storage` files. Existing schema-1 entries migrate to schema 2, retaining sensors, zone, thresholds and API key. Schema-2 entries remain schema 2.
 
+## Upgrading from v2.3.1
+
+**Keep the existing PJM Sensor entry.** The 2.4 preview uses the same integration domain, schema and sensor identifiers. You do not need to add the integration again, re-enter your key or rebuild automations.
+
+1. On Home Assistant 2026.10 or later, take a backup including `.storage`. Note your entity IDs, current five peaks and daily curtailment limit. Choose a time outside active peak protection. Upgrade before January rollover to capture the previous board.
+2. Once published, use **Update** in HACS. For a manual preview, replace only the complete `custom_components/pjm` code folder with the folder from the package. Keep your configuration and storage files intact.
+3. Restart Core once. PJM requests wait **61 seconds** after startup. With all feeds enabled, some requests may wait until second 122 or longer. Check that automations handle `unknown` and `unavailable` explicitly while readings return.
+4. Verify the original entity IDs, disabled sensors, zone, protection settings and tracked peaks. Existing entries start with compatibility polling. Optimized polling and dashboard cards are optional. Today's `hourly_prices` stays on the same sensor, with tomorrow's data exposed separately when published.
+
+**Rollback.** Remove any new PJM cards from your dashboards, choose **Redownload** in HACS and select v2.3.1, or replace the complete code folder with the v2.3.1 copy. Restart Core and verify your settings. Shared settings edited in this preview remain readable by v2.3.1. It ignores the new polling option and archive and still clears the live board in January. Keep the backup for recovery.
+
 ## Optional dashboard cards
 
 PJM Sensor includes **PJM Electric Rates** and **PJM System Peaks**. Add either card or both to a dashboard you choose. They work with PJM data alone. Solar, household meters, HVAC Manager and a separate Grid Watch installation are optional.
@@ -216,12 +227,13 @@ On a normal Central day the next Eastern market publication covers today's last 
 
 ## Development and validation
 
-Run offline regression checks in the supported Home Assistant environment.
+Run offline regression checks in the supported Home Assistant environment. The upgrade replay requires a Git checkout containing the v2.3.1 commit (fetch the tag in shallow clones). It runs the published code against temporary storage and synthetic credentials.
 
 ```sh
 python -m unittest discover -s tests -v
 python tests/ha_smoke.py
 python tests/ha_startup.py
+python tests/ha_upgrade.py
 python -m compileall -q custom_components/pjm
 ```
 

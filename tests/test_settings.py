@@ -35,6 +35,9 @@ class Settings(unittest.IsolatedAsyncioTestCase):
         )
         self.entry.runtime_data.set()
         self.hass = NS(data={}, config_entries=Mock())
+        self.start_flow()
+
+    def start_flow(self):
         self.flow = PJMOptionsFlowHandler(self.entry)
         self.flow.hass = self.hass
         self.flow.flow_id = "test"
@@ -52,13 +55,37 @@ class Settings(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.flow.edit(page, values)["reason"], "unchanged")
         self.hass.config_entries.async_update_entry.assert_not_called()
 
+    async def test_published_settings_survive_unrelated_edit(self):
+        self.entry.data.update(accuracy_threshold=95.0, peak_threshold_zone=0)
+        self.start_flow()
+        values = effective(self.entry)
+        self.assertIsNone(validate(values))
+        self.assertEqual(schema("prediction", values)({})["peak_threshold_zone"], 0)
+        result = await self.flow.async_step_protection(
+            {"cover_mode": "reliable", "max_daily_curtailment_minutes": 72}
+        )
+        self.assertEqual(result["reason"], "saved")
+        saved = self.hass.config_entries.async_update_entry.call_args.kwargs
+        self.assertEqual(saved["options"], {"unrelated": 12})
+        self.assertEqual(
+            saved["data"],
+            {
+                **self.entry.data,
+                "cover_mode": "reliable",
+                "max_daily_curtailment_minutes": 72,
+            },
+        )
+
     async def test_patch_and_stale(self):
         result = await self.flow.async_step_prediction(
             {"peak_threshold_system": 120000}
         )
+        self.assertEqual(result["reason"], "saved")
+        call = self.hass.config_entries.async_update_entry.call_args.kwargs
         self.assertEqual(
-            result["data"], {**self.entry.options, "peak_threshold_system": 120000}
+            call["data"], {**self.entry.data, "peak_threshold_system": 120000}
         )
+        self.assertEqual(call["options"], self.entry.options)
         self.entry.options["unrelated"] = 45
         self.assertEqual(
             self.flow.edit("prediction", {"peak_threshold_zone": 19000})["reason"],
@@ -101,7 +128,7 @@ class Settings(unittest.IsolatedAsyncioTestCase):
         call = self.hass.config_entries.async_update_entry.call_args.kwargs
         self.assertEqual(call["data"]["api_key"], "")
         self.assertEqual(call["data"]["zone"], "AEP")
-        self.assertEqual(len(call["options"]["sensors"]), 3)
+        self.assertEqual(len(call["data"]["sensors"]), 3)
         self.assertEqual(call["options"]["unrelated"], 12)
 
     async def test_peak_controls_and_plain_key_change(self):

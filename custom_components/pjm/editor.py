@@ -52,7 +52,7 @@ def schema(page, v):
             )
     elif page == "prediction":
         items = {
-            field(k): vol.All(vol.Coerce(int), vol.Range(min=1))
+            field(k): vol.All(vol.Coerce(int), vol.Range(min=0))
             for k in ("peak_threshold_system", "peak_threshold_zone")
         }
         items[field("experimental_coincident_logic")] = bool
@@ -204,11 +204,13 @@ class Editor:
             return blocked
         data, options = dict(self.target.data), dict(self.target.options)
         for k, v in self.pending.items():
-            if k in ("zone", "api_key"):
+            # 2.3.1 reads only entry.data. Keep every shared field there so
+            # rolling back cannot resurrect a removed sensor or a higher cap.
+            if k == "polling":
+                options[k] = v
+            else:
                 options.pop(k, None)
                 data[k] = v
-            else:
-                options[k] = v
         if (
             data != self.target.data
             or getattr(self, "reconfiguring", False)

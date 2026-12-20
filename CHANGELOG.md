@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Upgrade in place from v2.3.1. Preserve zero MW thresholds and legacy accuracy values during edits. Save shared settings where v2.3.1 can read them on rollback. See the [upgrade and rollback instructions](README.md#upgrading-from-v231).
+- Share a request budget across PJM entries and delay initial polling by 61 seconds after Core startup. Automations may see unavailable readings during startup.
+- Archive each year's tracked peaks locally while keeping the live board on its annual reset cycle.
+- Add tomorrow's prices to the existing day-ahead sensor and offer optional optimized polling. Compatibility polling remains the default.
 - Separate sensor selection from utility zone and API key settings. Clarify the controls for high-risk days and active peak hours. Hide the unused accuracy field while preserving saved values.
 
 - Bundle PJM Electric Rates and PJM System Peaks with PJM Sensor. Home Assistant automatically loads one versioned frontend module across all configured entries. Users choose which cards and local meters to display. No existing dashboard layout is changed.

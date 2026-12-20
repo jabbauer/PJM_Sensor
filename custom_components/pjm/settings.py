@@ -1,7 +1,6 @@
 """PJM entry settings shared by the editor and the platform."""
 
 import asyncio
-import math
 from datetime import timedelta
 from uuid import uuid4
 
@@ -46,9 +45,9 @@ def validate(values):
     if (
         v["cover_mode"] not in COVER_MODE_OPTIONS
         or not 1 <= v["max_daily_curtailment_minutes"] <= 180
-        or any(v[k] <= 0 for k in ("peak_threshold_zone", "peak_threshold_system"))
-        or not math.isfinite(v["accuracy_threshold"])
-        or not 0 <= v["accuracy_threshold"] <= 1
+        # v2.3.1 accepted zero MW and arbitrary legacy accuracy values.
+        # Accuracy is no longer editable and has no effect on live decisions.
+        or any(v[k] < 0 for k in ("peak_threshold_zone", "peak_threshold_system"))
         or v["polling"] not in ("compatibility", "optimized")
     ):
         return "invalid_settings"
