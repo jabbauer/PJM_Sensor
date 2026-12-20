@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>Grid price monitor</title>
+  <defs>
+    <linearGradient id="sky" x2=".8" y2="1">
+      <stop stop-color="#124776"/><stop offset="1" stop-color="#071e41"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="248" height="248" rx="62" fill="url(#sky)"/>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path stroke="#38dfc4" stroke-width="14" d="M27 169 58 137 90 163 130 119 174 168 227 114"/>
+    <circle cx="227" cy="114" r="11" fill="#38dfc4"/>
+    <path fill="#0c3157" stroke="#0c3157" stroke-width="29" d="M78 215 106 104 115 45H141L150 104 178 215 128 179Z"/>
+    <path stroke="#effbff" stroke-width="14" d="M78 215 106 104 115 45H141L150 104 178 215M86 187 155 125M170 187 101 125M70 77H186M54 110H202M70 80V86M186 80V86M54 110V119M202 110V119"/>
+    <path fill="#ffc749" stroke="#0c3157" stroke-width="7" d="M139 89H165L137 137H163L110 209 122 155H96Z"/>
+  </g>
+</svg>
