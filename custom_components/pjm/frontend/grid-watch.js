@@ -252,7 +252,7 @@
           ids.some((id) => old?.states[id] !== h.states[id]) ||
           old?.config?.time_zone !== h.config?.time_zone
         )
-          this.render();
+          this.updateView(this.urgent(old));
       }
     }
     reset() {
@@ -404,7 +404,88 @@
         };
     }
   }
+  // Reconcile only the contents we own. Keep the HA host, focused controls
+  // and price bars mounted while updating their values and attributes.
+  function reconcile(parent, next) {
+    let node = parent.firstChild;
+    for (const item of [...next.childNodes]) {
+      if (!node) {
+        parent.append(item);
+        continue;
+      }
+      const after = node.nextSibling;
+      if (node.nodeName !== item.nodeName) node.replaceWith(item);
+      else if (node.nodeType === Node.TEXT_NODE) {
+        if (node.data !== item.data) node.data = item.data;
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        for (const attr of [...node.attributes])
+          if (!item.hasAttribute(attr.name)) node.removeAttribute(attr.name);
+        for (const attr of item.attributes)
+          if (node.getAttribute(attr.name) !== attr.value)
+            node.setAttribute(attr.name, attr.value);
+        reconcile(node, item);
+      }
+      node = after;
+    }
+    while (node) {
+      const after = node.nextSibling;
+      node.remove();
+      node = after;
+    }
+  }
+
   class Card extends Base {
+    connectedCallback() {
+      this.listeners = new AbortController();
+      const options = { passive: true, signal: this.listeners.signal };
+      const moving = () => {
+        clearTimeout(this.idle);
+        this.idle = setTimeout(() => {
+          this.idle = null;
+          if (this.pending) this.updateView();
+        }, 350);
+      };
+      // Scroll events do not bubble across the companion app's shadow roots.
+      for (let el = this; el; el = el.parentNode || el.host)
+        el.addEventListener("scroll", moving, options);
+      window.addEventListener("scroll", moving, options);
+      for (const event of ["touchmove", "touchend", "touchcancel"])
+        this.addEventListener(event, moving, options);
+      this.observer = new IntersectionObserver((entries, observer) => {
+        if (observer !== this.observer) return;
+        this.offscreen = !entries.at(-1).isIntersecting;
+        if (!this.offscreen && this.pending) this.updateView();
+      });
+      this.observer.observe(this);
+    }
+    disconnectedCallback() {
+      this.listeners.abort();
+      this.observer.disconnect();
+      this.observer = null;
+      clearTimeout(this.idle);
+      this.idle = null;
+      this.offscreen = true;
+    }
+    urgent() {
+      return false;
+    }
+    updateView(urgent = false) {
+      if (!urgent && (this.idle || this.offscreen)) this.pending = true;
+      else this.render();
+    }
+    html(body) {
+      const card = this.shadowRoot.querySelector("ha-card");
+      if (!card) return super.html(body);
+      const template = document.createElement("template");
+      template.innerHTML = body;
+      // Reserve the previous footprint during temporary gaps in forecasts
+      // and history. Explicit year changes and resizing may shrink it again.
+      const layout = [this.seq, this.year, card.clientWidth].join("/");
+      const height = this.layout === layout ? card.offsetHeight : 0;
+      this.layout = layout;
+      card.style.minHeight = height ? height + "px" : "";
+      reconcile(card, template.content);
+    }
     static getConfigElement() {
       return document.createElement("pjm-grid-watch-editor");
     }
@@ -426,6 +507,7 @@
     }
     render() {
       if (!this.h || !this.c) return;
+      this.pending = false;
       const { roles: r, selected } = this.selection;
       const heading = `<header><div><div class="cap">Grid Watch · ${esc(selected?.split("|")[1] || "PJM")}</div><h2>${this.title}</h2></div><button id="refresh">Refresh</button></header>`;
       if (!Object.keys(r).length) {
@@ -471,6 +553,7 @@
       const root = this.shadowRoot;
       root.querySelector("#refresh").onclick = () => this.reset();
       const year = root.querySelector("#year");
+      if (year && this.year && year.value !== this.year) year.value = this.year;
       if (year)
         year.onchange = (e) => {
           this.year = e.target.value;
@@ -535,6 +618,21 @@
   }
   class Peaks extends Card {
     title = "System peaks";
+    urgent(old) {
+      const roles = this.selection.roles;
+      return ["system", "zone"].some((scope) => {
+        const id = roles["coincident_peak_prediction_" + scope];
+        if (!id) return false;
+        const a = old.states[id],
+          b = this.h.states[id];
+        return (
+          usable(a) !== usable(b) ||
+          ["peak_hour_active", "high_risk_day"].some(
+            (k) => a?.attributes[k] !== b?.attributes[k],
+          )
+        );
+      });
+    }
     async load(entries, key) {
       const seq = this.seq;
       const boards = {},
@@ -582,6 +680,7 @@
         );
       }
       if (seq !== this.seq || key !== this.last) return;
+      const initial = !this.years.length;
       this.boards = boards;
       this.observations = obs;
       this.years = years;
@@ -589,7 +688,7 @@
       const next = JSON.parse(key);
       next[0] = year || "";
       this.last = JSON.stringify(next);
-      this.render();
+      this.updateView(initial && !this.idle);
     }
     body(r) {
       const st = (k) => this.h.states[r[k]],

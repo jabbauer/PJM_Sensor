@@ -205,6 +205,113 @@ const { chromium } = require("playwright-core"),
           null,
           { timeout: 2500 },
         );
+        // Exercise a nested HA scroll container, including momentum after touchend.
+        const scrolled = await page.evaluate(async () => {
+          const wait = (ms) =>
+            new Promise((resolve) => setTimeout(resolve, ms));
+          const main = document.querySelector("main");
+          main.style.cssText =
+            "height:240px;overflow:auto;overflow-anchor:none;grid-auto-rows:max-content";
+          const [rates, peaks] = main.children;
+          const result = [];
+          for (const card of [rates, peaks]) {
+            const control = card.shadowRoot.querySelector(
+              card === rates ? '.da-hour[aria-pressed="true"]' : "#year",
+            );
+            const selected = control.dataset.outlook || control.value;
+            control.focus({ preventScroll: true });
+            main.scrollTop = card === rates ? 90 : main.scrollHeight;
+            await wait(430);
+            const top = main.scrollTop;
+            const render = card.render.bind(card);
+            let count = 0;
+            card.render = () => {
+              count++;
+              render();
+            };
+            const id = card === rates ? "sensor.rt" : "sensor.system";
+            const update = (value, flags = {}) => {
+              const old = card.h.states[id];
+              card.hass = {
+                ...card.h,
+                states: {
+                  ...card.h.states,
+                  [id]: {
+                    ...old,
+                    state: value,
+                    attributes: { ...old.attributes, ...flags },
+                  },
+                },
+              };
+            };
+            card.dispatchEvent(new Event("touchmove"));
+            update(41);
+            card.dispatchEvent(new Event("touchend"));
+            await wait(200);
+            main.dispatchEvent(new Event("scroll"));
+            update(42);
+            update(43);
+            await wait(210);
+            if (count) throw Error("rendered during momentum");
+            await wait(210);
+            result.push(
+              top > 0 &&
+                main.scrollTop === top &&
+                count === 1 &&
+                control.isConnected &&
+                card.shadowRoot.activeElement === control &&
+                (control.dataset.outlook || control.value) === selected &&
+                card.shadowRoot.textContent.includes(
+                  card === rates ? "43 $/MWh" : "43 MW",
+                ),
+            );
+            if (card === peaks) {
+              main.dispatchEvent(new Event("scroll"));
+              update(44, { peak_hour_active: true });
+              if (!card.shadowRoot.textContent.includes("Protection active"))
+                throw Error("delayed protection alert");
+              update(45, { peak_hour_active: false, high_risk_day: true });
+              if (
+                !card.shadowRoot.textContent.includes("PJM system · High risk")
+              )
+                throw Error("delayed risk alert");
+            }
+          }
+          await wait(420);
+          const bar = rates.shadowRoot.querySelector(".da-hour");
+          const states = rates.h.states;
+          rates.hass = {
+            ...rates.h,
+            states: {
+              ...states,
+              "sensor.rt": { ...states["sensor.rt"], state: 88 },
+            },
+          };
+          if (!rates.pending) throw Error("offscreen card redrawn");
+          main.scrollTop = 0;
+          await wait(450);
+          if (
+            !rates.shadowRoot.textContent.includes("88 $/MWh") ||
+            !bar.isConnected
+          )
+            throw Error("offscreen update lost");
+          const height = rates.offsetHeight;
+          rates.hass = {
+            ...rates.h,
+            states: {
+              ...states,
+              "sensor.da": { state: "unavailable", attributes: {} },
+            },
+          };
+          if (
+            rates.offsetHeight < height ||
+            !rates.shadowRoot.textContent.includes("curve unavailable")
+          )
+            throw Error("forecast gap collapsed card");
+          main.style.cssText = "";
+          return result;
+        });
+        assert.deepEqual(scrolled, [true, true]);
       }
       const results = await page.evaluate(async () => {
         const wait = () => new Promise((r) => setTimeout(r, 15)),

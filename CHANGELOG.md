@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.1
+
+- Keep the Electric Rates and System Peaks cards in place during live updates. Preserve the selected hour, year and keyboard focus.
+- Combine routine updates until scrolling has stopped for 350 ms and postpone offscreen redraws. Peak risk and protection changes display immediately.
+- No sensor or configuration migration is required. Reload the dashboard after updating to load the new card module.
+
 ## 2.4.0
 
 - Upgrade in place from v2.3.1. Preserve zero MW thresholds and legacy accuracy values during edits. Save shared settings where v2.3.1 can read them on rollback. See the [upgrade and rollback instructions](README.md#upgrading-from-v231).

@@ -1,6 +1,6 @@
 # PJM Sensor
 
-**Version 2.4.0** — PJM grid load, load forecasts, coincident-peak predictions, and zonal electricity prices for Home Assistant.
+**Version 2.4.1** — PJM grid load, load forecasts, coincident-peak predictions, and zonal electricity prices for Home Assistant.
 
 This release targets **Home Assistant 2026.10 or later**. It uses an HA-managed HTTP session shared by PJM entries and HA's validation engine. NumPy is pinned to the version in the HA 2026.10 dependency constraints. Earlier HA releases are not declared supported by this package.
 
@@ -42,7 +42,7 @@ Until the first reading, expect unavailable values. A restored declaration can s
 
 ## Annual peak archive
 
-Back up your Home Assistant configuration **before the first January update** if you want to retain the current board across an upgrade. Version 2.3.1 clears prior-year entries at rollover. Version 2.4.0 snapshots the available records on first load and updates a private local archive as peaks are recorded. No sensor selection or extra API key is required.
+Back up your Home Assistant configuration **before the first January update** if you want to retain the current board across an upgrade. Version 2.3.1 clears prior-year entries at rollover. Version 2.4.1 snapshots the available records on first load and updates a private local archive as peaks are recorded. No sensor selection or extra API key is required.
 
 Each prediction entity retains up to five tracked peaks per calendar year indefinitely. The current year is provisional. The live `top_five_peaks` list still starts fresh on January 1 in Home Assistant's time zone. Archived records never set the live threshold or spend curtailment minutes. The archive cannot restore already erased years or certify that a full summer was observed.
 
@@ -60,14 +60,14 @@ If upgrading from an old manual install, back up your configuration and remove t
 
 ## Upgrading from v2.3.1
 
-**Keep the existing PJM Sensor entry.** Version 2.4.0 uses the same integration domain, schema and sensor identifiers. You do not need to add the integration again, re-enter your key or rebuild automations.
+**Keep the existing PJM Sensor entry.** Version 2.4.1 uses the same integration domain, schema and sensor identifiers. You do not need to add the integration again, re-enter your key or rebuild automations.
 
 1. On Home Assistant 2026.10 or later, take a backup including `.storage`. Note your entity IDs, current five peaks and daily curtailment limit. Choose a time outside active peak protection. Upgrade before January rollover to capture the previous board.
 2. Use **Update** in HACS. For a manual update, replace only the complete `custom_components/pjm` code folder with the folder from the package. Keep your configuration and storage files intact.
 3. Restart Core once. PJM requests wait **61 seconds** after startup. With all feeds enabled, some requests may wait until second 122 or longer. Check that automations handle `unknown` and `unavailable` explicitly while readings return.
 4. Verify the original entity IDs, disabled sensors, zone, protection settings and tracked peaks. Existing entries start with compatibility polling. Optimized polling and dashboard cards are optional. Today's `hourly_prices` stays on the same sensor, with tomorrow's data exposed separately when published.
 
-**Rollback.** Remove any new PJM cards from your dashboards, choose **Redownload** in HACS and select v2.3.1, or replace the complete code folder with the v2.3.1 copy. Restart Core and verify your settings. Shared settings edited in 2.4.0 remain readable by v2.3.1. It ignores the new polling option and archive and still clears the live board in January. Keep the backup for recovery.
+**Rollback.** Remove any new PJM cards from your dashboards, choose **Redownload** in HACS and select v2.3.1, or replace the complete code folder with the v2.3.1 copy. Restart Core and verify your settings. Shared settings edited in 2.4.1 remain readable by v2.3.1. It ignores the new polling option and archive and still clears the live board in January. Keep the backup for recovery.
 
 ## Optional dashboard cards
 
@@ -188,7 +188,7 @@ Secure remains the setup and migration default. Intermediate is the preferred ca
 - `curtailment_minutes_used` is usage accounted at the most recent decision; `max_daily_curtailment_minutes` is the effective cap.
 - `predicted_peak`, `observed_peak`, `observed_peak_time`, `top_five_peaks`, forecast derivatives and learning diagnostics remain available.
 - The five-peak history remains visible through December and resets on **January 1 in the Home Assistant time zone**. If HA is offline then, it catches up on the first update after restart. The reset marker is saved so reloading does not clear the current year's board again.
-- `integration_version` is `2.4.0`. Compatible learned-bias data retain their existing internal schema tag.
+- `integration_version` is `2.4.1`. Compatible learned-bias data retain their existing internal schema tag.
 
 ## Day-ahead hourly prices
 
