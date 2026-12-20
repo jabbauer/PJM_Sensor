@@ -193,7 +193,8 @@
           "sensors": "Sensors",
           "prediction": "Peak prediction",
           "protection": "Peak protection",
-          "connection": "Connection and zone"
+          "connection": "Connection and zone",
+          "polling": "Polling"
         }
       },
       "sensors": {
@@ -248,7 +249,20 @@
           "cover_mode": "Cover mode: secure, intermediate, or reliable",
           "max_daily_curtailment_minutes": "Maximum daily curtailment minutes (1–180)"
         }
+      },
+      "polling": {
+        "title": "Day-ahead polling",
+        "description": "Compatibility checks incomplete curves every five minutes. Optimized can wait 30 minutes for the final future Chicago hour before 11 AM. Earlier publications may appear up to 25 minutes later plus provider or scheduler delays. Real-time prices stay on their normal schedule. Incompatible consumers keep compatibility polling.",
+        "data": {
+          "polling": "Day-ahead policy"
+        }
       }
+    }
+  },
+  "services": {
+    "refresh_day_ahead": {
+      "name": "Refresh day-ahead prices",
+      "description": "Request the current delivery day through the shared PJM dispatcher."
     }
   }
 }

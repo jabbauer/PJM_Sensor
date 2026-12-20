@@ -33,6 +33,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
+from . import polling
 from .settings import effective
 from .dispatch import DATA_KEY
 from .const import (
@@ -221,6 +222,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
         hass.data[DATA_KEY], settings.get(CONF_API_KEY), start_task, entry.runtime_data
     )
 
+    pjm_data.entry_id = entry.entry_id
+    pjm_data.optimized = settings['polling'] == 'optimized'
+
     @callback
     def unload_client():
         if pjm_data.bootstrap is not None:
@@ -315,6 +319,10 @@ class PJMSensor(SensorEntity):
         self._da_hrl_pnode_name = None
         self._da_hrl_intervals = []
         self._da_hrl_stale = True
+        self._da_kind = "partial"
+        self._da_failed = False
+        self._da_due = None
+        self._force_price = False
         self._da_hrl_price_start = None
         self._da_hrl_price_as_of = None
         # Enable long-term statistics for system and zone load or LMP
@@ -489,24 +497,36 @@ class PJMSensor(SensorEntity):
         """Select a UTC interval, never an Eastern hour indexed by a local clock."""
         now = dt_util.now()
         today = dt_util.as_local(now).date()
-        start = dt_util.as_local(now).replace(hour=0, minute=0, second=0, microsecond=0)
-        expected = round((dt_util.as_utc(start + timedelta(days=1)) -
-                          dt_util.as_utc(start)).total_seconds() / 3600)
-        need_fetch = (
-            self._da_hrl_day != today
-            or len(self._da_hrl_intervals) < expected
-        )
-        if need_fetch:
+        current = dt_util.as_utc(now)
+        zone = dt_util.DEFAULT_TIME_ZONE
+        enabled = bool(getattr(self._pjm_data, "optimized", False) and
+                       polling.compatible(getattr(self,"hass",None), getattr(self,"entity_id",None)))
+        force, self._force_price = self._force_price, False
+        waiting = (enabled and now.astimezone(zone).hour < 11 and self._da_kind == "pending" and not self._da_failed
+                   and self._da_due and current < self._da_due and self._da_hrl_as_of
+                   and current >= datetime.fromisoformat(self._da_hrl_as_of))
+        if (force or self._da_hrl_day != today or self._da_failed or
+                (self._da_kind != "complete" and not waiting)):
             curve = await self._pjm_data.async_update_da_hrl_lmp(self._identifier)
-            if curve is not None:
+            current = dt_util.utcnow()
+            rows = (curve or {}).get("intervals") or []
+            kind = polling.classify(rows,today,zone)
+            self._da_failed = (not rows or kind=="invalid" or not curve.get("healthy",True)
+                               or curve.get("lmp_day")!=today or current.astimezone(zone).date()!=today)
+            if not self._da_failed:
                 raw = dict(curve.get("by_hour") or {})
-                # Always materialize 0..23 so attributes never show sparse Unknowns
                 self._da_hrl_by_hour = {h: raw.get(h) for h in range(24)}
-                self._da_hrl_day = curve.get("lmp_day") or today
-                self._da_hrl_as_of = curve.get("as_of")
+                self._da_hrl_day = today
+                self._da_hrl_as_of = curve["as_of"]
                 self._da_hrl_pnode_id = curve.get("pnode_id")
                 self._da_hrl_pnode_name = curve.get("pnode_name")
-                self._da_hrl_intervals = curve.get("intervals") or []
+                self._da_hrl_intervals = rows
+                self._da_kind = kind
+                self._da_due = polling.deadline(datetime.fromisoformat(self._da_hrl_as_of),
+                                                zone,kind,enabled)
+            else:
+                self._da_due = current + polling.FIVE
+        polling.publish(self,current,enabled)
         # Keep the last published price as the best available estimate when a
         # refresh fails or the current interval is missing. Preserve provenance.
         self._da_hrl_stale = True
@@ -4734,6 +4754,7 @@ class PJMData:
                 "pnode_id": pnode_id,
                 "pnode_name": parsed.get("pnode_name"),
                 "intervals": parsed.get("intervals") or [],
+                "healthy": parsed["healthy"],
             }
 
         except Exception as err:

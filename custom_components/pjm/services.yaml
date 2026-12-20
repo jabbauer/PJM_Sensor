@@ -1,0 +1,5 @@
+refresh_day_ahead:
+  target:
+    entity:
+      - domain: sensor
+        integration: pjm

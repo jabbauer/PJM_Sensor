@@ -64,7 +64,7 @@ async def check_dispatch():
         entities = []
         entry = SimpleNamespace(
             data={"zone": "COMED", "sensors": [sensor.CONF_INSTANTANEOUS_TOTAL_LOAD]},
-            runtime_data=asyncio.Event(),
+            entry_id="test",runtime_data=asyncio.Event(),
             async_on_unload=callbacks.append,
         )
         with patch.object(sensor, "_cleanup_experimental_registry"):

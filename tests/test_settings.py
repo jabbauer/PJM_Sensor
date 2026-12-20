@@ -104,6 +104,68 @@ class Settings(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(call["options"]["sensors"]), 3)
         self.assertEqual(call["options"]["unrelated"], 12)
 
+    async def test_authorized_roles_and_renames(self):
+        from custom_components.pjm.history import sensors
+
+        entries = [
+            self.entry,
+            NS(
+                entry_id="other",
+                data={"zone": "AEP", "sensors": ["da_hrl_lmp"]},
+                options={},
+            ),
+        ]
+        self.hass.config_entries.async_entries = lambda _: entries
+        self.hass.states = {
+            "sensor.renamed": 1,
+            "sensor.denied": 1,
+            "sensor.disabled": 1,
+            "sensor.other": 1,
+        }
+
+        def row(name, suffix, disabled=None):
+            return NS(
+                entity_id="sensor." + name,
+                unique_id="pjm_da_hrl_lmp_" + suffix,
+                platform="pjm",
+                disabled_by=disabled,
+            )
+
+        def rows(reg, entry):
+            if entry == "test":
+                return [
+                    row("renamed", "COMED"),
+                    row("denied", "COMED"),
+                    row("disabled", "COMED", "user"),
+                    row("old", "AEP"),
+                ]
+            return [row("other", "AEP")]
+
+        c = Mock()
+        c.user.permissions.check_entity.side_effect = lambda eid, kind: (
+            eid != "sensor.denied"
+        )
+        with (
+            patch("custom_components.pjm.history.er.async_get"),
+            patch(
+                "custom_components.pjm.history.er.async_entries_for_config_entry", rows
+            ),
+        ):
+            await sensors.__wrapped__(self.hass, c, {"id": 1})
+        data = c.send_result.call_args.args[1]
+        self.assertEqual(
+            [(x["entity"], x["zone"]) for x in data],
+            [("sensor.renamed", "COMED"), ("sensor.other", "AEP")],
+        )
+        self.assertNotIn("hidden-test", str(data))
+
+    async def test_polling_is_opt_in(self):
+        values = (await self.flow.async_step_polling())["data_schema"]({})
+        self.assertEqual(values["polling"], "compatibility")
+        result = await self.flow.async_step_polling({"polling": "optimized"})
+        self.assertEqual(result["data"], {**self.entry.options, "polling": "optimized"})
+        self.assertNotIn("polling", self.entry.options)
+
     async def test_failed_reload_one_restore(self):
         old = dict(self.entry.options)
         self.entry.options["cover_mode"] = "reliable"

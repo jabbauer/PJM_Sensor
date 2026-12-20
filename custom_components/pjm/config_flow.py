@@ -23,6 +23,8 @@ from .const import (
     DOMAIN,
     ZONE_TO_PNODE_ID,
 )
+from .editor import Editor
+from .settings import validate
 
 SENSOR_OPTIONS = {
     "instantaneous_total_load": "System Instantaneous Load",
@@ -42,10 +44,6 @@ DEFAULT_SENSORS = {
     "total_short_forecast",
     "total_load_forecast",
 }
-
-
-from .editor import Editor
-from .settings import validate
 
 
 class PJMConfigFlow(Editor, config_entries.ConfigFlow, domain=DOMAIN):
@@ -188,7 +186,13 @@ class PJMOptionsFlowHandler(Editor, config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         return self.async_show_menu(
             step_id="init",
-            menu_options=["sensors", "prediction", "protection", "connection"],
+            menu_options=[
+                "sensors",
+                "prediction",
+                "protection",
+                "polling",
+                "connection",
+            ],
         )
 
     async def async_step_sensors(self, user_input=None):
@@ -199,3 +203,6 @@ class PJMOptionsFlowHandler(Editor, config_entries.OptionsFlow):
 
     async def async_step_protection(self, user_input=None):
         return self.edit("protection", user_input)
+
+    async def async_step_polling(self, user_input=None):
+        return self.edit("polling", user_input)

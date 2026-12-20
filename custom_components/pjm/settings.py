@@ -3,6 +3,7 @@
 import asyncio
 import math
 from datetime import timedelta
+from uuid import uuid4
 
 from .const import (
     COVER_MODE_OPTIONS,
@@ -60,6 +61,7 @@ class Runtime(asyncio.Event):
     def __init__(self):
         super().__init__()
         self.predictors = []
+        self.generation = uuid4().hex
         self.prices = {}
 
     def usage(self, now):
@@ -81,6 +83,6 @@ class Runtime(asyncio.Event):
                 )
                 retry = max(retry or until, until)
             lines.append(
-                f"{sensor._zone} · {used / 60:.2f} min / {cap / 60:g} min · {max(0, cap - used) / 60:.2f} min remaining"
+                f"{sensor._zone} Â· {used / 60:.2f} min / {cap / 60:g} min Â· {max(0, cap - used) / 60:.2f} min remaining"
             )
         return "\n".join(lines), retry

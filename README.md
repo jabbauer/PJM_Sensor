@@ -50,7 +50,15 @@ Saving during protection is blocked until the displayed recheck time. A stale ed
 | Peak prediction | Adjust zonal and system thresholds in MW, accuracy threshold and experimental model selection. |
 | Peak protection | Select a cover mode and daily allowance of 1–180 minutes. The mode limit still applies. Changing settings will preserve minutes already used. |
 | Connection and zone | Change the zone or explicitly keep, replace or remove the subscription key. Changing zones can change entity identities. Day-ahead prices require a supported zone. |
-| Polling (later release) | Keep the default compatibility schedule or opt into fewer early day-ahead checks. This may delay discovery of early prices or corrections. Real-time pricing keeps its five-minute schedule. |
+| Polling | Keep the default compatibility schedule or opt into fewer early day-ahead checks. This may delay discovery of early prices or corrections. Real-time pricing keeps its five-minute schedule. |
+
+### Day-ahead schedules
+
+Compatibility is the default. Optimized polling is opt-in for Chicago only. When the sole missing UTC interval is the future 11 PM slot that opens the next Eastern day, the next scheduled probe is due after 30 minutes or at 11 AM, whichever comes first. Normal five-minute updates continue to select the current price, including both fall 1 AM intervals. Complete curves stop routine probes. Failures or other gaps resume five-minute recovery. Skips never change the retrieval timestamp.
+
+To request a correction or react to a confirmed publication, call the **PJM Sensor refresh day-ahead prices** action (`pjm.refresh_day_ahead`) on the price entity. It uses the same startup gate and request budget. There is no publication poller. On an ideal aligned day this reduces 132 morning probes to 22. An early release can appear up to 25 minutes later plus scheduler and provider delays. These are scheduling estimates.
+
+PJM-only installations need no other integration. When paired, install HVAC Manager with version 1 polling recognition first. An unrecognized consumer retains compatibility behavior. Select compatibility before reverting the consumer. Commission over seven complete delivery days before release.
 
 ## Sensors
 

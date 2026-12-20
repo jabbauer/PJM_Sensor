@@ -38,26 +38,37 @@ def parse_prices(items, zone=None, prefer_pnode_id=None, local_timezone=timezone
     should use the offset-bearing hourly_prices list, which preserves both.
     """
     buckets = defaultdict(list)
+    healthy = True
     zone_u = (zone or "").upper()
     for item in items or []:
         if not isinstance(item, dict):
+            healthy = False
             continue
         item_zone = str(item.get("zone") or "").upper()
         if zone_u and item_zone and zone_u != item_zone:
+            healthy = False
             continue
         if str(item.get("row_is_current", "TRUE")).upper() in ("FALSE", "0", "N", "NO"):
+            healthy = False
             continue
         try:
+            if isinstance(item["total_lmp_da"], bool):
+                healthy = False
+                continue
             value = float(item["total_lmp_da"])
             if not math.isfinite(value):
+                healthy = False
                 continue
             pnode = int(item["pnode_id"]) if item.get("pnode_id") is not None else None
         except (KeyError, TypeError, ValueError):
+            healthy = False
             continue
         stamp = interval_start(item)
         if stamp is None:
+            healthy = False
             continue
         if prefer_pnode_id is not None and pnode != int(prefer_pnode_id):
+            healthy = False
             continue
         name = str(item.get("pnode_name") or "")
         priority = 0 if prefer_pnode_id is not None else (
@@ -71,12 +82,14 @@ def parse_prices(items, zone=None, prefer_pnode_id=None, local_timezone=timezone
     for stamp, values in sorted(buckets.items()):
         best = min(v[0] for v in values)
         chosen = [v for v in values if v[0] == best]
+        if len({v[1] for v in chosen}) > 1:
+            healthy = False
         value = sum(v[1] for v in chosen) / len(chosen)
         local = stamp.astimezone(local_timezone)
         intervals.append(dict(start_utc=stamp.isoformat(), start_local=local.isoformat(), price=value))
         by_hour[local.hour] = value if local.hour not in by_hour else None
         dates[local.date()] += 1
         names.update(v[2] for v in chosen if v[2])
-    return dict(by_hour=by_hour, intervals=intervals,
+    return dict(by_hour=by_hour, intervals=intervals, healthy=healthy,
                 lmp_day=dates.most_common(1)[0][0] if dates else None,
                 pnode_name=names.most_common(1)[0][0] if names else None)

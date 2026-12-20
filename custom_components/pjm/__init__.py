@@ -25,6 +25,8 @@ async def async_setup(hass, config):
     from homeassistant.const import EVENT_HOMEASSISTANT_CLOSE, EVENT_HOMEASSISTANT_STOP
     from homeassistant.core import callback
     from homeassistant.helpers.aiohttp_client import async_create_clientsession
+    from homeassistant.helpers import service
+    from homeassistant.exceptions import ServiceValidationError
 
     from .history import history, sensors
     from .dispatch import DATA_KEY, Dispatcher, single_send
@@ -43,6 +45,16 @@ async def async_setup(hass, config):
 
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, stop)
         hass.bus.async_listen_once(EVENT_HOMEASSISTANT_CLOSE, detach)
+    async def refresh(entity, call):
+        if getattr(entity, "_type", None) != "da_hrl_lmp":
+            raise ServiceValidationError("Select a PJM day-ahead price sensor")
+        # HA refreshes the targeted polling entity once after this handler.
+        entity._force_price = True
+
+    service.async_register_platform_entity_service(
+        hass, DOMAIN, "refresh_day_ahead", entity_domain="sensor",
+        schema={}, func=refresh,
+    )
     websocket_api.async_register_command(hass, history)
     websocket_api.async_register_command(hass, sensors)
     return True
@@ -60,7 +72,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime = entry.runtime_data
 
     async def changed(hass, current):
-        if current.runtime_data is not runtime or not runtime.is_set():
+        if getattr(current, 'runtime_data', None) is not runtime or not runtime.is_set():
             return
         if previous == (current.data, current.options):
             return
