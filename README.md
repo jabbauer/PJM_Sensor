@@ -4,6 +4,28 @@
 
 This release targets **Home Assistant 2026.10 or later**. It uses an HA-managed HTTP session shared by PJM entries and HA's validation engine. NumPy is pinned to the version in the HA 2026.10 dependency constraints. Earlier HA releases are not declared supported by this package.
 
+## PJM Data Miner 2 prerequisites
+
+Before configuring automated access with your own key, obtain a PJM Tools account and a **Data Miner 2 Non-Member API** subscription. A PJM login alone does not grant API access. See the [PJM Data Miner API Guide](https://www.pjm.com/-/media/DotCom/etools/data-miner-2/data-miner-2-api-guide.ashx?la=en#page=4).
+
+**Permitted use.** PJM limits non-member use of the data and tools to internal business purposes. Do not redistribute the data or publish derived data under this option. Review [PJM’s Data Miner terms and access limits](https://www.pjm.com/markets-and-operations/etools/data-miner-2.aspx) before applying. If you are unsure whether your intended use qualifies, ask PJM before making the confirmation.
+
+1. **Create a username.** Use [PJM Account Manager registration](https://accountmanager.pjm.com/accountmanager/pages/public/new-user.jsf) or choose **Sign up → Register** in the [PJM API Portal](https://apiportal.pjm.com/). Complete the email activation and set your password. If you already have a PJM Tools username, use it. If you need help creating one, email Account Manager first and follow the instructions PJM sends you.
+2. **Request API access.** Email [accountmanager@pjm.com](mailto:accountmanager@pjm.com) from your registered address. Use the subject **Data Miner 2 non-member API access request**. Include your Account Manager user ID and registered email address. If the statement accurately describes your use, include the wording from PJM’s API guide.
+
+   > I confirm that the PJM Data will be used for internal business purposes only.
+
+   If Account Manager has requested the shorter wording below, use it instead.
+
+   > I confirm that the Data will be used for internal business purposes only.
+
+3. **Complete the request.** Follow PJM’s emailed instructions for the username and API subscription. Wait for confirmation of access. If you receive no response, forward your original request to [PJM Member Support](mailto:custsvc@pjm.com) at **custsvc@pjm.com** and include the date you first contacted Account Manager. [PJM support contact reference](https://www.pjm.com/-/media/DotCom/etools/emkt/intraday-offers-education.ashx#page=46).
+4. **Retrieve your key.** Sign in to the [production API Portal](https://apiportal.pjm.com/). Open **Profile → Subscriptions**, locate the active **Data Miner 2 Non-Member** subscription and select **Show** beside **Primary key**. Copy that key into the PJM Sensor subscription key field during [installation](#installation). Keep your password and API key out of emails, screenshots and GitHub issues.
+
+### Non-member API limit
+
+PJM allows **at most six data connections per minute** for non-members. Account for scripts, other Home Assistant installations and any other clients sharing your access. This integration shares a local budget of six request starts per rolling 61 seconds across its entries. Each page and retry uses a slot. The integration cannot coordinate with external clients. If you receive HTTP 429, let the automatic retry timer expire and check other clients before requesting another refresh.
+
 ## Startup and shared request budget (Stages 5A–5B, development branch only)
 
 Every PJM entry in one Home Assistant process shares six starts per rolling 61 seconds, including the one-second guard. Key retrieval, each page and each retry consume one start. Identical concurrent requests share a send. Matching load and forecast consumers can also reuse successful readings during the same five-minute UTC cycle. A regional load reading requires its own source timestamp. Repeated timestamps cannot add another load history sample.
@@ -12,7 +34,7 @@ An HTTP 429 pauses all entries according to Retry-After, or 60 then 120 seconds 
 
 Home Assistant registers the sensors and restores stored peaks and curtailment usage locally. The first PJM setup in each Core process starts a **61-second quiet period**. Manual refreshes during that interval join the scheduled initial update. Reloading a configuration entry cancels its outstanding work and retains the existing deadline, recent sends and cooldown. A second Core restart starts a new quiet period. On reload, the first requests wait for local registration so restoring peak sensors can share the first load reading. External clients remain outside this limit.
 
-With a configured key, all eight standard feeds selected and immediate responses, the first six requests can start at second 61. These cover shared load, real-time pricing, two short forecasts, current-day pricing and one daily forecast. The remaining daily forecast can start at second 122. Key retrieval, pagination, provider cooldown or outages can extend these times. Debug logs count queue seconds, shared reads, attempts and provider rejections separately.
+With a configured key, all eight standard feeds selected and immediate responses, the first six requests can start at second 61. These cover shared load, real-time pricing, two short forecasts, two-day pricing and one daily forecast. The remaining daily forecast can start at second 122. Key retrieval, pagination, provider cooldown or outages can extend these times. Debug logs count queue seconds, shared reads, attempts and provider rejections separately.
 
 Until the first reading, expect unavailable values. A restored declaration can show its flags with an unknown MW reading. An active checkpoint can continue only until the earliest of its original deadline, remaining budget or next local hour. A stored risk flag alone cannot activate protection. Elapsed active time counts against the daily allowance. Reducing the allowance preserves recorded usage, even when it exceeds the new cap. First-arm restrictions reset at local midnight. For automations, distinguish unavailable or unknown state from a zero price or an all-clear signal.
 
@@ -30,7 +52,7 @@ Dashboards can read archived years through the authenticated Home Assistant WebS
 
 Add `https://github.com/jabbauer/PJM_Sensor` as a custom integration repository in HACS, download it, and restart Home Assistant. For a manual install, copy **`custom_components/pjm`** into your HA configuration directory, then restart. The directory must be named `pjm`.
 
-Open **Settings → Devices & services → Add integration → PJM Sensor**. Choose your zone, optional PJM subscription key, and desired sensors. Without your own key, the form limits selection to three sensors. Saved option changes reload the integration automatically.
+Open **Settings → Devices & services → Add integration → PJM Sensor**. Choose your zone, paste the production subscription key obtained [above](#pjm-data-miner-2-prerequisites) and select your sensors. The form also supports a limited setup without a personal key. Its three-sensor cap is a local configuration limit and does not change PJM’s terms or connection limit. Saved option changes reload the integration automatically.
 
 If upgrading from an old manual install, back up your configuration and remove the obsolete `custom_components/PJM_sensor` code directory after installing the canonical `pjm` directory. Do not delete the integration's configuration entry or `.storage` files. Existing schema-1 entries migrate to schema 2, retaining sensors, zone, thresholds and API key. Schema-2 entries remain schema 2.
 
@@ -122,7 +144,7 @@ On a normal Central day the next Eastern market publication covers today's last 
 
 **ComEd transmission.** [PJM tariff Attachment M-2, Part I, §§2–4](https://www.pjm.com/pjmfiles/directory/etariff/MasterTariffs/23TariffSections/18111.pdf) uses ComEd's own five summer peak hours on distinct days for network service. The ComEd row at PJM's regional peaks answers a different question. The customer contribution (NSPLC) uses loss-adjusted demand and system scaling. [ComEd Hourly Pricing, Rate BESH, Sheet 37.1](https://www.comed.com/cdn/assets/v3/assets/blt3ebb3fed6084be2a/blt86ebee5fe6ed02f8/6aa02102cad5be96d2a2b30d/2026_Ratebook.pdf?branch=prod_alias#page=64) applies a monthly kW charge beginning January 2027. A negative household reading alone does not establish a retail credit.
 
-**Market timing and polling.** [PJM Manual 11, §2.3.1, Bidding & Operations Time Line](https://www.pjm.com/-/media/DotCom/documents/manuals/m11.ashx) describes the day-ahead market schedule. The 1:30 PM Eastern posting target does not guarantee every Data Miner row is available then. [Data Miner access rules](https://www.pjm.com/markets-and-operations/etools/data-miner-2) limit non-members to six connections per minute. The development branch’s 61-second startup wait is an integration safeguard against a second burst after a reboot. PJM does not prescribe that delay.
+**Market timing and polling.** [PJM Manual 11, §2.3.1, Bidding & Operations Time Line](https://www.pjm.com/-/media/DotCom/documents/manuals/m11.ashx) describes the day-ahead market schedule. The 1:30 PM Eastern posting target does not guarantee every Data Miner row is available then. [Data Miner access rules](https://www.pjm.com/markets-and-operations/etools/data-miner-2.aspx) limit non-members to six connections per minute. The development branch’s 61-second startup wait is an integration safeguard against a second burst after a reboot. PJM does not prescribe that delay.
 
 **Planned forecasting.** A separate experimental RTO ranking will apply Manual 19 eligibility in Shadow. Existing automations will continue to use the live list and flags. This ranking is outside the archive change.
 
