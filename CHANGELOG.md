@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Separate sensor selection from utility zone and API key settings. Clarify the controls for high-risk days and active peak hours. Hide the unused accuracy field while preserving saved values.
+
 - Bundle PJM Electric Rates and PJM System Peaks with PJM Sensor. Home Assistant automatically loads one versioned frontend module across all configured entries. Users choose which cards and local meters to display. No existing dashboard layout is changed.
 - Document the card picker, optional household fields, YAML configuration and mobile and desktop layouts.
 

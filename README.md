@@ -65,7 +65,7 @@ PJM Sensor includes **PJM Electric Rates** and **PJM System Peaks**. Add either 
 ### Add a card
 
 1. [Install PJM Sensor](#installation) and configure at least one zone. After updating the integration files, restart Home Assistant and refresh your browser or reopen the companion app.
-2. In **Settings → Devices & services → PJM Sensor → Configure → Sensors**, enable the inputs you want to display. The cards discover enabled PJM sensors that your account can read, including renamed sensors.
+2. In **Settings → Devices & services → PJM Sensor → Configure → Choose sensors**, enable the inputs you want to display. The cards discover enabled PJM sensors that your account can read, including renamed sensors.
 3. Open your dashboard, choose **Edit dashboard → Add card**, and search for **PJM**. Select **PJM Electric Rates** or **PJM System Peaks**.
 4. If several installations are available, choose the **PJM installation and zone** in the editor. The suffix identifies the entry. Leave the optional fields empty for a PJM-only view. Choose **Save**, then **Done**.
 
@@ -122,17 +122,19 @@ In Home Assistant, open **Settings → Devices & services → PJM Sensor → Con
 
 ### Development branch menu
 
-Configure opens the menu below. Reconfigure also opens the connection editor. A blank key replacement keeps the stored key. Remove requires an explicit choice and at most three selected sensors. Review identities before confirming a zone change. Affected automations and dashboards may need new inputs.
+Configure opens the menu below. Reconfigure goes directly to **Utility zone and API key**. A blank replacement keeps the stored key. If removing the key would leave more than three sensors, or the new zone does not support day-ahead prices, the same flow opens **Choose sensors**. Review both changes before saving. Cancel to discard the entire change.
 
 Saving during protection is blocked until the displayed recheck time. A stale editor must be reopened. A failed reload attempts to restore the old settings once and posts a Home Assistant notification. Changes retain the current day's observed maximum and activation time for unchanged regions.
 
 | Group | What you can change |
 |---|---|
-| Sensors | Select prices, load, forecasts and peak predictions. Review affected entities before removing sensors used in automations. |
-| Peak prediction | Adjust zonal and system thresholds in MW, accuracy threshold and experimental model selection. |
-| Peak protection | Select a cover mode and daily allowance of 1–180 minutes. The mode limit still applies. Changing settings will preserve minutes already used. |
-| Connection and zone | Change the zone or explicitly keep, replace or remove the subscription key. Changing zones can change entity identities. Day-ahead prices require a supported zone. |
-| Polling | Keep the default compatibility schedule or opt into fewer early day-ahead checks. This may delay discovery of early prices or corrections. Real-time pricing keeps its five-minute schedule. |
+| Choose sensors | Select the price, load, forecast and peak entities Home Assistant provides. Review affected entities before removing inputs used by automations. |
+| Day-ahead price updates | Choose five-minute compatibility polling or optimized morning polling. Real-time pricing keeps its five-minute schedule. |
+| Peak risk thresholds | Set the PJM system and utility zone load thresholds in MW. These affect `high_risk_day`. Optional experimental diagnostics only log comparisons. |
+| Peak signal timing and daily limit | Choose the strategy and daily minutes for `peak_hour_active` in each region. Saving preserves time already used. Your automations determine how devices respond. |
+| Utility zone and API key | Change your utility zone or keep, replace or remove the PJM key. A zone change may affect entity IDs. |
+
+**Example.** With a zone threshold of 20,000 MW and a fifth-highest recorded peak of 21,000 MW, the risk calculation uses 21,000 MW. A forecast of 20,580 MW reaches the 98% trigger. A high-risk day does not mean the active-hour signal stays on all day. Its timing and duration depend on the selected strategy and remaining minutes. The unused legacy accuracy value stays in existing entries and is hidden from the forms.
 
 ### Day-ahead schedules
 

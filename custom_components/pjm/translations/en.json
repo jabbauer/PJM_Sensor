@@ -3,10 +3,10 @@
     "step": {
       "user": {
         "title": "PJM Sensor",
-        "description": "Choose sensors and thresholds. Secure keeps the existing conservative policy; Intermediate permits conditional two-hour coverage; Reliable permits up to three clock hours but still obeys your elapsed-time cap (120 minutes by default). Experimental diagnostics do not control production curtailment.",
+        "description": "Choose sensors and MW thresholds for peak risk. The peak window strategy and daily limit control the active-hour signal used by automations. You can adjust these settings later.",
         "data": {
-          "zone": "PJM zone",
-          "api_key": "PJM subscription key (optional)",
+          "zone": "Utility zone",
+          "api_key": "PJM API key (optional)",
           "instantaneous_total_load": "System instantaneous load",
           "total_short_forecast": "System two-hour forecast",
           "total_load_forecast": "System daily forecast",
@@ -17,67 +17,37 @@
           "da_hrl_lmp": "Day-ahead hourly LMP",
           "coincident_peak_prediction_zone": "Zonal coincident-peak prediction",
           "coincident_peak_prediction_system": "System coincident-peak prediction",
-          "peak_threshold_zone": "Zonal peak threshold (MW)",
-          "peak_threshold_system": "System peak threshold (MW)",
-          "accuracy_threshold": "Accuracy threshold",
-          "cover_mode": "Cover mode: secure, intermediate, or reliable",
-          "max_daily_curtailment_minutes": "Maximum daily curtailment minutes (1–180)",
-          "experimental_coincident_logic": "Enable experimental shadow diagnostics"
+          "peak_threshold_zone": "Utility zone threshold (MW)",
+          "peak_threshold_system": "PJM system threshold (MW)",
+          "cover_mode": "Peak window strategy",
+          "max_daily_curtailment_minutes": "Daily limit per region (1–180 minutes)",
+          "experimental_coincident_logic": "Log experimental forecasts for comparison"
         }
       },
       "connection": {
-        "title": "Connection and zone",
-        "description": "Saved subscription key {key}. Leave replacement blank to keep it. You can reduce sensors and remove the key together.",
+        "title": "Utility zone and API key",
+        "description": "API key on file {key}. Leave the replacement blank to keep your key. If a change requires different sensors, you can adjust them before saving.",
         "data": {
-          "zone": "Zone",
-          "key_action": "Subscription key action",
-          "replacement": "New key"
-        },
-        "sections": {
-          "prices": {
-            "name": "Prices",
-            "data": {
-              "zonal_lmp": "Real-time zonal LMP",
-              "da_hrl_lmp": "Day-ahead hourly LMP"
-            }
-          },
-          "loads": {
-            "name": "Load",
-            "data": {
-              "instantaneous_total_load": "System instantaneous load",
-              "instantaneous_zone_load": "Zonal instantaneous load"
-            }
-          },
-          "forecasts": {
-            "name": "Forecasts",
-            "data": {
-              "total_short_forecast": "System two-hour forecast",
-              "total_load_forecast": "System daily forecast",
-              "zone_short_forecast": "Zonal two-hour forecast",
-              "zone_load_forecast": "Zonal daily forecast"
-            }
-          },
-          "peaks": {
-            "name": "Peak predictions",
-            "data": {
-              "coincident_peak_prediction_system": "System coincident-peak prediction",
-              "coincident_peak_prediction_zone": "Zonal coincident-peak prediction"
-            }
-          }
+          "zone": "Utility zone",
+          "key_action": "API key action",
+          "replacement": "Replacement API key (optional)"
         }
       },
       "confirm": {
         "title": "Review changes",
-        "description": "Zone {zone}. Changes to {fields}. Affected entities {affected}. Automations, rate displays and peak protection using removed or renamed entities may lose inputs. Save to reload this entry."
+        "description": "Utility zone {zone}. You are changing {fields}. Affected entities — {affected}. Check automations and dashboards that use these entities. Save to reload this entry."
       },
       "reconfigure": {
-        "title": "Connection and zone",
-        "description": "Saved subscription key {key}. Leave replacement blank to keep it. You can reduce sensors and remove the key together.",
+        "title": "Utility zone and API key",
+        "description": "API key on file {key}. Leave the replacement blank to keep your key. If a change requires different sensors, you can adjust them before saving.",
         "data": {
-          "zone": "Zone",
-          "key_action": "Subscription key action",
-          "replacement": "New key"
-        },
+          "zone": "Utility zone",
+          "key_action": "API key action",
+          "replacement": "Replacement API key (optional)"
+        }
+      },
+      "sensors": {
+        "title": "Choose sensors",
         "sections": {
           "prices": {
             "name": "Prices",
@@ -103,25 +73,26 @@
             }
           },
           "peaks": {
-            "name": "Peak predictions",
+            "name": "Peak risk and active-hour signals",
             "data": {
               "coincident_peak_prediction_system": "System coincident-peak prediction",
               "coincident_peak_prediction_zone": "Zonal coincident-peak prediction"
             }
           }
-        }
+        },
+        "description": "Choose the prices, load readings, forecasts and peak signals Home Assistant should provide. You can review removals before saving."
       }
     },
     "error": {
       "no_sensors_selected": "Select at least one sensor.",
       "max_sensors_exceeded_without_api_key": "Without your own subscription key, select at most three sensors.",
-      "unsupported_da_zone": "Day-ahead prices require a supported transmission zone, such as COMED; PJM-RTO is not supported.",
-      "invalid_settings": "Check limits, thresholds and accuracy (0 to 1).",
+      "unsupported_da_zone": "This zone does not offer day-ahead prices. Deselect Day-ahead hourly LMP or cancel and choose a supported zone.",
+      "invalid_settings": "Check the load thresholds, peak window strategy and daily limit.",
       "unsupported_zone": "Choose a supported PJM node."
     },
     "abort": {
       "stale": "Settings changed. Reopen the editor.",
-      "active": "Active protection. Check again at {until}.",
+      "active": "A peak signal is active. Try again at {until}.",
       "unchanged": "No changes.",
       "saved": "Changes saved. The PJM entry will reload."
     }
@@ -130,75 +101,43 @@
     "error": {
       "no_sensors_selected": "Select at least one sensor.",
       "max_sensors_exceeded_without_api_key": "Without your own subscription key, select at most three sensors.",
-      "unsupported_da_zone": "Day-ahead prices require a supported transmission zone, such as COMED; PJM-RTO is not supported.",
-      "invalid_settings": "Check limits, thresholds and accuracy (0 to 1).",
+      "unsupported_da_zone": "This zone does not offer day-ahead prices. Deselect Day-ahead hourly LMP or cancel and choose a supported zone.",
+      "invalid_settings": "Check the load thresholds, peak window strategy and daily limit.",
       "unsupported_zone": "Choose a supported PJM node."
     },
     "abort": {
       "stale": "Settings changed. Reopen the editor.",
-      "active": "Active protection. Check again at {until}.",
+      "active": "A peak signal is active. Try again at {until}.",
       "unchanged": "No changes.",
       "saved": "Changes saved. The PJM entry will reload."
     },
     "step": {
       "connection": {
-        "title": "Connection and zone",
-        "description": "Saved subscription key {key}. Leave replacement blank to keep it. You can reduce sensors and remove the key together.",
+        "title": "Utility zone and API key",
+        "description": "API key on file {key}. Leave the replacement blank to keep your key. If a change requires different sensors, you can adjust them before saving.",
         "data": {
-          "zone": "Zone",
-          "key_action": "Subscription key action",
-          "replacement": "New key"
-        },
-        "sections": {
-          "prices": {
-            "name": "Prices",
-            "data": {
-              "zonal_lmp": "Real-time zonal LMP",
-              "da_hrl_lmp": "Day-ahead hourly LMP"
-            }
-          },
-          "loads": {
-            "name": "Load",
-            "data": {
-              "instantaneous_total_load": "System instantaneous load",
-              "instantaneous_zone_load": "Zonal instantaneous load"
-            }
-          },
-          "forecasts": {
-            "name": "Forecasts",
-            "data": {
-              "total_short_forecast": "System two-hour forecast",
-              "total_load_forecast": "System daily forecast",
-              "zone_short_forecast": "Zonal two-hour forecast",
-              "zone_load_forecast": "Zonal daily forecast"
-            }
-          },
-          "peaks": {
-            "name": "Peak predictions",
-            "data": {
-              "coincident_peak_prediction_system": "System coincident-peak prediction",
-              "coincident_peak_prediction_zone": "Zonal coincident-peak prediction"
-            }
-          }
+          "zone": "Utility zone",
+          "key_action": "API key action",
+          "replacement": "Replacement API key (optional)"
         }
       },
       "confirm": {
         "title": "Review changes",
-        "description": "Zone {zone}. Changes to {fields}. Affected entities {affected}. Automations, rate displays and peak protection using removed or renamed entities may lose inputs. Save to reload this entry."
+        "description": "Utility zone {zone}. You are changing {fields}. Affected entities — {affected}. Check automations and dashboards that use these entities. Save to reload this entry."
       },
       "init": {
         "title": "PJM Sensor",
         "description": "Saving briefly reloads these sensors. Home Assistant keeps running.",
         "menu_options": {
-          "sensors": "Sensors",
-          "prediction": "Peak prediction",
-          "protection": "Peak protection",
-          "connection": "Connection and zone",
-          "polling": "Polling"
+          "sensors": "Choose sensors",
+          "polling": "Day-ahead price updates",
+          "prediction": "Peak risk thresholds",
+          "protection": "Peak signal timing and daily limit",
+          "connection": "Utility zone and API key"
         }
       },
       "sensors": {
-        "title": "Sensors",
+        "title": "Choose sensors",
         "sections": {
           "prices": {
             "name": "Prices",
@@ -224,34 +163,34 @@
             }
           },
           "peaks": {
-            "name": "Peak predictions",
+            "name": "Peak risk and active-hour signals",
             "data": {
               "coincident_peak_prediction_system": "System coincident-peak prediction",
               "coincident_peak_prediction_zone": "Zonal coincident-peak prediction"
             }
           }
-        }
+        },
+        "description": "Choose the prices, load readings, forecasts and peak signals Home Assistant should provide. You can review removals before saving."
       },
       "prediction": {
-        "title": "Peak prediction",
-        "description": "Accuracy is a legacy fraction from 0 to 1. Experimental diagnostics do not control protection.",
+        "title": "Peak risk thresholds",
+        "description": "The high_risk_day flag turns on when the forecast reaches 98% of the load threshold. After five peaks are recorded, the higher of your threshold and the fifth-highest peak is used. Experimental logging does not change this flag.",
         "data": {
-          "peak_threshold_zone": "Zonal peak threshold (MW)",
-          "peak_threshold_system": "System peak threshold (MW)",
-          "accuracy_threshold": "Accuracy threshold",
-          "experimental_coincident_logic": "Enable experimental shadow diagnostics"
+          "peak_threshold_zone": "Utility zone threshold (MW)",
+          "peak_threshold_system": "PJM system threshold (MW)",
+          "experimental_coincident_logic": "Log experimental forecasts for comparison"
         }
       },
       "protection": {
-        "title": "Peak protection",
-        "description": "Used / daily limit and remaining time by region. {usage}. Changes apply on reload and retain time used.",
+        "title": "Peak signal timing and daily limit",
+        "description": "Choose when peak_hour_active can turn on and how long it can stay on. Secure covers up to one clock hour, Intermediate up to two and Reliable up to three. The daily limit can shorten that window. Your automations decide what devices do.\n\nTime used and remaining by region\n\n{usage}",
         "data": {
-          "cover_mode": "Cover mode: secure, intermediate, or reliable",
-          "max_daily_curtailment_minutes": "Maximum daily curtailment minutes (1–180)"
+          "cover_mode": "Peak window strategy",
+          "max_daily_curtailment_minutes": "Daily limit per region (1–180 minutes)"
         }
       },
       "polling": {
-        "title": "Day-ahead polling",
+        "title": "Day-ahead price updates",
         "description": "Compatibility checks incomplete curves every five minutes. Optimized can wait up to 30 minutes before noon Eastern only when the sole missing hour starts at the next Eastern midnight. Eastern households retain five-minute checks. Earlier publications may appear up to 25 minutes later plus provider or scheduler delays. Real-time prices stay on their normal schedule. Incompatible consumers keep compatibility polling.",
         "data": {
           "polling": "Day-ahead policy"
@@ -262,7 +201,7 @@
   "services": {
     "refresh_day_ahead": {
       "name": "Refresh day-ahead prices",
-      "description": "Request the current delivery day through the shared PJM dispatcher."
+      "description": "Refresh today’s and tomorrow’s published prices in one request."
     }
   }
 }

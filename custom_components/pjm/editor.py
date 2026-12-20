@@ -43,7 +43,7 @@ def schema(page, v):
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             ),
         }
-    if page in ("sensors", "connection"):
+    elif page == "sensors":
         for name, keys in GROUPS.items():
             items[vol.Required(name)] = section(
                 vol.Schema(
@@ -55,9 +55,6 @@ def schema(page, v):
             field(k): vol.All(vol.Coerce(int), vol.Range(min=1))
             for k in ("peak_threshold_system", "peak_threshold_zone")
         }
-        items[field("accuracy_threshold")] = vol.All(
-            vol.Coerce(float), vol.Range(min=0, max=1)
-        )
         items[field("experimental_coincident_logic")] = bool
     elif page == "protection":
         items = {
@@ -78,10 +75,13 @@ def changes(page, values, old):
             for k, v in values.items()
             if k in schema(page, old).schema and old.get(k) != v
         }
-    selected = [k for group, keys in GROUPS.items() for k in keys if values[group][k]]
     result = {}
-    if set(selected) != set(old["sensors"]):
-        result["sensors"] = selected
+    if page == "sensors":
+        selected = [
+            k for group, keys in GROUPS.items() for k in keys if values[group][k]
+        ]
+        if set(selected) != set(old["sensors"]):
+            result["sensors"] = selected
     if page == "connection":
         if values["zone"] != old["zone"]:
             result["zone"] = values["zone"]
@@ -101,6 +101,7 @@ class Editor:
         self.generation = getattr(entry, "runtime_data", None)
         self.revision = getattr(entry, "modified_at", None)
         self.pending = {}
+        self.connection_draft = {}
 
     def usage(self):
         if hasattr(self.generation, "usage"):
@@ -127,12 +128,21 @@ class Editor:
         errors = {}
         if values is not None:
             patch = changes(page, values, self.original)
+            if page == "sensors":
+                patch = {**self.connection_draft, **patch}
             if not patch:
                 return self.async_abort(reason="unchanged")
             if blocked := self.guard():
                 return blocked
             merged = {**self.original, **patch}
             if problem := validate(merged):
+                if page == "connection" and problem in (
+                    "max_sensors_exceeded_without_api_key",
+                    "unsupported_da_zone",
+                ):
+                    # Resolve incompatible selections in the same transaction.
+                    self.connection_draft = patch
+                    page = "sensors"
                 errors["base"] = problem
             else:
                 self.pending = patch
@@ -174,7 +184,14 @@ class Editor:
             data_schema=vol.Schema({}),
             description_placeholders={
                 "affected": self.summary,
-                "fields": ", ".join(sorted(self.pending)),
+                "fields": ", ".join(
+                    {
+                        "zone": "utility zone",
+                        "api_key": "API key",
+                        "sensors": "sensor selection",
+                    }.get(k, k)
+                    for k in sorted(self.pending)
+                ),
                 "zone": self.pending.get("zone", self.original["zone"]),
             },
         )
@@ -202,6 +219,9 @@ class Editor:
             )
             return self.async_abort(reason="saved")
         return self.async_create_entry(title="", data=options)
+
+    async def async_step_sensors(self, user_input=None):
+        return self.edit("sensors", user_input)
 
     async def async_step_connection(self, user_input=None):
         return self.edit("connection", user_input)

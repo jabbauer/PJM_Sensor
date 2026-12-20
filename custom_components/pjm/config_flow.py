@@ -105,7 +105,6 @@ class PJMConfigFlow(Editor, config_entries.ConfigFlow, domain=DOMAIN):
             "api_key": "",
             "peak_threshold_zone": DEFAULT_PEAK_THRESHOLD_ZONE,
             "peak_threshold_system": DEFAULT_PEAK_THRESHOLD_SYSTEM,
-            "accuracy_threshold": DEFAULT_ACCURACY_THRESHOLD,
             CONF_COVER_MODE: DEFAULT_COVER_MODE,
             CONF_EXPERIMENTAL_COINCIDENT: False,
         }
@@ -138,12 +137,6 @@ class PJMConfigFlow(Editor, config_entries.ConfigFlow, domain=DOMAIN):
                 ),
             )
         ] = cv.positive_int
-        schema_dict[
-            vol.Optional(
-                "accuracy_threshold",
-                default=defaults.get("accuracy_threshold", DEFAULT_ACCURACY_THRESHOLD),
-            )
-        ] = vol.Coerce(float)
         schema_dict[
             vol.Optional(
                 CONF_COVER_MODE,
@@ -188,15 +181,12 @@ class PJMOptionsFlowHandler(Editor, config_entries.OptionsFlow):
             step_id="init",
             menu_options=[
                 "sensors",
+                "polling",
                 "prediction",
                 "protection",
-                "polling",
                 "connection",
             ],
         )
-
-    async def async_step_sensors(self, user_input=None):
-        return self.edit("sensors", user_input)
 
     async def async_step_prediction(self, user_input=None):
         return self.edit("prediction", user_input)

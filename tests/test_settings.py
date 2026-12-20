@@ -45,9 +45,7 @@ class Settings(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(validate(effective(self.entry)))
         for page in ("sensors", "prediction", "protection", "connection"):
             fields = schema(page, effective(self.entry))
-            values = fields(
-                {g: {} for g in GROUPS} if page in ("sensors", "connection") else {}
-            )
+            values = fields({g: {} for g in GROUPS} if page == "sensors" else {})
             self.assertNotIn("hidden-test", str(values))
             if page == "connection":
                 values["key_action"] = "replace"
@@ -63,7 +61,7 @@ class Settings(unittest.IsolatedAsyncioTestCase):
         )
         self.entry.options["unrelated"] = 45
         self.assertEqual(
-            self.flow.edit("prediction", {"accuracy_threshold": 0.95})["reason"],
+            self.flow.edit("prediction", {"peak_threshold_zone": 19000})["reason"],
             "stale",
         )
 
@@ -78,16 +76,16 @@ class Settings(unittest.IsolatedAsyncioTestCase):
         self.hass.config_entries.async_update_entry.assert_not_called()
 
     async def test_coupled_connection(self):
-        values = schema("connection", effective(self.entry))({g: {} for g in GROUPS})
-        values["key_action"] = "remove"
-        self.assertIn("base", self.flow.edit("connection", values)["errors"])
-        values["prices"]["zonal_lmp"] = False
-        values["zone"] = "PJM-RTO"
-        self.assertEqual(
-            self.flow.edit("connection", values)["errors"]["base"],
-            "unsupported_da_zone",
-        )
-        values["zone"] = "AEP"
+        values = schema("connection", effective(self.entry))({})
+        self.assertEqual(set(values), {"zone", "key_action"})
+        values.update(key_action="remove", zone="AEP")
+        form = await self.flow.async_step_connection(values)
+        self.assertEqual(form["step_id"], "sensors")
+        self.assertEqual(form["errors"]["base"], "max_sensors_exceeded_without_api_key")
+        selected = form["data_schema"]({g: {} for g in GROUPS})
+        self.assertEqual(set(selected), set(GROUPS))
+        self.assertIn("base", (await self.flow.async_step_sensors(selected))["errors"])
+        selected["prices"]["zonal_lmp"] = False
         with (
             patch("custom_components.pjm.editor.er.async_get"),
             patch(
@@ -95,7 +93,9 @@ class Settings(unittest.IsolatedAsyncioTestCase):
                 return_value=[],
             ),
         ):
-            self.assertEqual(self.flow.edit("connection", values)["step_id"], "confirm")
+            self.assertEqual(
+                (await self.flow.async_step_sensors(selected))["step_id"], "confirm"
+            )
         self.hass.config_entries.async_update_entry.assert_not_called()
         self.assertEqual((await self.flow.async_step_confirm({}))["reason"], "saved")
         call = self.hass.config_entries.async_update_entry.call_args.kwargs
@@ -103,6 +103,57 @@ class Settings(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(call["data"]["zone"], "AEP")
         self.assertEqual(len(call["options"]["sensors"]), 3)
         self.assertEqual(call["options"]["unrelated"], 12)
+
+    async def test_peak_controls_and_plain_key_change(self):
+        self.assertEqual(
+            set(schema("prediction", effective(self.entry)).schema),
+            {
+                "peak_threshold_zone",
+                "peak_threshold_system",
+                "experimental_coincident_logic",
+            },
+        )
+        self.assertEqual(
+            set(schema("protection", effective(self.entry)).schema),
+            {"cover_mode", "max_daily_curtailment_minutes"},
+        )
+        with (
+            patch("custom_components.pjm.editor.er.async_get"),
+            patch(
+                "custom_components.pjm.editor.er.async_entries_for_config_entry",
+                return_value=[],
+            ),
+        ):
+            result = await self.flow.async_step_connection(
+                {
+                    "zone": "COMED",
+                    "key_action": "replace",
+                    "replacement": "private-test",
+                }
+            )
+        self.assertEqual(result["step_id"], "confirm")
+        self.assertNotIn("private-test", str(result["description_placeholders"]))
+        self.assertEqual(self.flow.pending, {"api_key": "private-test"})
+        self.hass.config_entries.async_update_entry.assert_not_called()
+
+    async def test_reconfigure_unsupported_prices_and_stale_draft(self):
+        from custom_components.pjm.config_flow import PJMConfigFlow
+
+        flow = PJMConfigFlow()
+        flow.hass = self.hass
+        flow.handler = "pjm"
+        flow.flow_id = "test"
+        with patch.object(flow, "_get_reconfigure_entry", return_value=self.entry):
+            form = await flow.async_step_reconfigure(
+                {"zone": "PJM-RTO", "key_action": "keep"}
+            )
+        self.assertEqual(form["step_id"], "sensors")
+        self.assertEqual(form["errors"]["base"], "unsupported_da_zone")
+        selected = form["data_schema"]({g: {} for g in GROUPS})
+        selected["prices"]["da_hrl_lmp"] = False
+        self.entry.options["unrelated"] = 14
+        self.assertEqual((await flow.async_step_sensors(selected))["reason"], "stale")
+        self.hass.config_entries.async_update_entry.assert_not_called()
 
     async def test_authorized_roles_and_renames(self):
         from custom_components.pjm.history import sensors
