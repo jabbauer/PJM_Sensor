@@ -4,6 +4,8 @@
 
 This release targets **Home Assistant 2026.10 or later**. It uses an HA-managed HTTP session shared by PJM entries and HA's validation engine. NumPy is pinned to the version in the HA 2026.10 dependency constraints. Earlier HA releases are not declared supported by this package.
 
+[Account setup](#pjm-data-miner-2-prerequisites) · [Installation](#installation) · [Dashboard cards and screenshots](#optional-dashboard-cards) · [Integration settings](#changing-settings)
+
 ## PJM Data Miner 2 prerequisites
 
 Before configuring automated access with your own key, obtain a PJM Tools account and a **Data Miner 2 Non-Member API** subscription. A PJM login alone does not grant API access. See the [PJM Data Miner API Guide](https://www.pjm.com/-/media/DotCom/etools/data-miner-2/data-miner-2-api-guide.ashx?la=en#page=4).
@@ -55,6 +57,64 @@ Add `https://github.com/jabbauer/PJM_Sensor` as a custom integration repository 
 Open **Settings → Devices & services → Add integration → PJM Sensor**. Choose your zone, paste the production subscription key obtained [above](#pjm-data-miner-2-prerequisites) and select your sensors. The form also supports a limited setup without a personal key. Its three-sensor cap is a local configuration limit and does not change PJM’s terms or connection limit. Saved option changes reload the integration automatically.
 
 If upgrading from an old manual install, back up your configuration and remove the obsolete `custom_components/PJM_sensor` code directory after installing the canonical `pjm` directory. Do not delete the integration's configuration entry or `.storage` files. Existing schema-1 entries migrate to schema 2, retaining sensors, zone, thresholds and API key. Schema-2 entries remain schema 2.
+
+## Optional dashboard cards
+
+PJM Sensor includes **PJM Electric Rates** and **PJM System Peaks**. Add either card or both to a dashboard you choose. They work with PJM data alone. Solar, household meters, HVAC Manager and a separate Grid Watch installation are optional.
+
+### Add a card
+
+1. [Install PJM Sensor](#installation) and configure at least one zone. After updating the integration files, restart Home Assistant and refresh your browser or reopen the companion app.
+2. In **Settings → Devices & services → PJM Sensor → Configure → Sensors**, enable the inputs you want to display. The cards discover enabled PJM sensors that your account can read, including renamed sensors.
+3. Open your dashboard, choose **Edit dashboard → Add card**, and search for **PJM**. Select **PJM Electric Rates** or **PJM System Peaks**.
+4. If several installations are available, choose the **PJM installation and zone** in the editor. The suffix identifies the entry. Leave the optional fields empty for a PJM-only view. Choose **Save**, then **Done**.
+
+Home Assistant loads the bundled JavaScript module automatically while a PJM entry is loaded. This works with UI and YAML dashboards. You do not need to copy files into `www`, add a Dashboard resource, or install a second HACS package. Registration leaves dashboard layouts and manually added resources untouched. The cards read Home Assistant data. **Refresh** reloads card data without sending requests to PJM or issuing device commands.
+
+### PJM Electric Rates
+
+Enable **Day-ahead hourly LMP** for the two-day chart and **Real-time zonal LMP** for the provisional hourly average. The chart compares wholesale prices in $/MWh on a shared scale. Select an hour to see the date, local time and price. Averages exclude striped gaps. The final Central hour can remain blank until the next Eastern publication. Before publication you will see **Awaiting publication**.
+
+![PJM Electric Rates showing two published days with a missing final hour and optional household power](docs/images/rates-1080.png)
+
+### PJM System Peaks
+
+Enable **system** or **zone** coincident peak prediction for risk flags and tracked peaks. Add the corresponding load and forecast sensors for live MW and forecast tiles. Select **Tracked year** to compare archived years. Live risk and load stay current when viewing an earlier year. The ranked readings are locally tracked observations and may differ from PJM’s final results.
+
+![PJM System Peaks showing the year selector, separate system and zone risk flags, forecasts and ranked peaks](docs/images/peaks-1080.png)
+
+These screenshots use simulated data. See the PJM-only mobile examples for [Electric Rates](docs/images/rates-375.png) and [System Peaks](docs/images/peaks-375.png).
+
+### Optional household inputs
+
+Choose your own entities in each card’s editor. Clear a selection to remove it. Each input needs a distinct entity.
+
+| Editor field | YAML key | Configuration |
+|---|---|---|
+| Grid power | `grid` | Signed net power in W, kW or MW. Enable `reverse` if positive means export. |
+| Solar power and household power | `solar`, `house` | Independent power readings in W, kW or MW. Use `derive: true` only if grid and solar share a measurement boundary, there is no direct household reading, and no battery or other generation changes the balance. |
+| Import and export energy | `imports`, `exports` | Select both cumulative counters in Wh, kWh or MWh. The card displays kWh. |
+| Retail price | `retail` | Electric Rates only. Accepts $/MWh, USD/MWh, $/kWh, USD/kWh, ¢/kWh or c/kWh. Displays cents/kWh separately from wholesale prices. |
+| HVAC status | `hvac` | Displays the selected entity’s state. No thermostat controls. |
+
+Live household readings need no additional backend. The separate Grid Watch History backend, if already installed, can enable household observations at tracked peaks. It is outside the PJM Sensor package. Only administrators can confirm changes to its shared meter mapping.
+
+### YAML alternative
+
+For one installation, paste this example into a manual card to stack both views. Remove either list item for a single view. For multiple installations, use the visual editor to select the correct source and copy its generated `source` value from the code editor.
+
+```yaml
+type: vertical-stack
+cards:
+  - type: custom:pjm-electric-rates
+  - type: custom:pjm-system-peaks
+```
+
+### Troubleshooting
+
+- **Card missing or custom element not found** — Confirm the installed version contains `custom_components/pjm/frontend/grid-watch.js`, a PJM entry is loaded, and Home Assistant is outside safe mode. Hard-refresh the browser. If you previously registered the standalone preview `/local/pjm-grid-watch.js`, remove that preview resource to avoid loading an older definition first. Other custom cards can stay installed.
+- **Missing data** — Check the selected installation, sensor selection and entity permissions. Allow for the 61-second startup delay and the time needed for queued requests. Use **Refresh** after enabling sensors. Unavailable values appear as gaps or dashes.
+- **Removing cards** — Delete the cards in the dashboard editor before removing PJM Sensor. Unloading the last entry stops registering the module for new page loads. Your saved dashboards are never edited automatically.
 
 ## Changing settings
 
@@ -162,6 +222,8 @@ python tests/ha_smoke.py
 python tests/ha_startup.py
 python -m compileall -q custom_components/pjm
 ```
+
+To exercise the bundled cards, install `playwright-core` in a development environment, set `CHROME_PATH` to your browser executable and run `node tests/dashboard.cjs`. Set `SHOTS` to `docs/images` to regenerate the four sample images. The fixtures use synthetic entities and never contact PJM.
 
 The tests execute real source methods with deterministic HA/network adapters. They cover budget accounting, deadlines, restart/reload behavior, stale load, price time zones/DST, retained stale prices, HTTP failures, migration and metadata. They do not replace a clean HA install/upgrade test. The GitHub workflow adds package imports and form-schema checks on the declared minimum HA version; it must pass before a stable release is tagged.
 

@@ -34,7 +34,7 @@ class Settings(unittest.IsolatedAsyncioTestCase):
             runtime_data=Runtime(),
         )
         self.entry.runtime_data.set()
-        self.hass = NS(config_entries=Mock())
+        self.hass = NS(data={}, config_entries=Mock())
         self.flow = PJMOptionsFlowHandler(self.entry)
         self.flow.hass = self.hass
         self.flow.flow_id = "test"

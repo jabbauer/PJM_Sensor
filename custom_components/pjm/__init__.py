@@ -7,6 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.const import Platform
 
+from . import dashboard
 from .const import (
     CONF_COVER_MODE,
     CONF_EXPERIMENTAL_COINCIDENT,
@@ -57,6 +58,7 @@ async def async_setup(hass, config):
     )
     websocket_api.async_register_command(hass, history)
     websocket_api.async_register_command(hass, sensors)
+    await dashboard.async_prepare(hass)
     return True
 
 
@@ -68,6 +70,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.runtime_data = Runtime()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.runtime_data.set()
+    if attach := hass.data.get(dashboard.DATA_KEY):
+        attach(entry)
     previous = (dict(entry.data),dict(getattr(entry, "options", {})))
     runtime = entry.runtime_data
 

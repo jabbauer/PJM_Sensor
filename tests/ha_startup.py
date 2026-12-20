@@ -142,7 +142,7 @@ async def run(directory, baseline=None, *, warm=False):
         assert len(tasks) == 1
 
     setup = SimpleNamespace(
-        config_entries=SimpleNamespace(async_forward_entry_setups=forward)
+        data={}, config_entries=SimpleNamespace(async_forward_entry_setups=forward)
     )
     assert await pjm.async_setup_entry(setup, entry)
     assert entry.runtime_data.is_set()

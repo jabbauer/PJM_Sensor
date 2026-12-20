@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Bundle PJM Electric Rates and PJM System Peaks with PJM Sensor. Home Assistant automatically loads one versioned frontend module across all configured entries. Users choose which cards and local meters to display. No existing dashboard layout is changed.
+- Document the card picker, optional household fields, YAML configuration and mobile and desktop layouts.
+
 ## 2.3.1
 
 - Retain the five coincident peaks through December and reset on local January 1, with restart catch-up and a persisted once-per-year marker.

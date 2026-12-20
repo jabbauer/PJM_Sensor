@@ -1,6 +1,7 @@
 {
   "domain": "pjm",
   "name": "PJM Sensor",
+  "after_dependencies": ["frontend"],
   "codeowners": ["@jabbauer"],
   "config_flow": true,
   "documentation": "https://github.com/jabbauer/PJM_Sensor",
